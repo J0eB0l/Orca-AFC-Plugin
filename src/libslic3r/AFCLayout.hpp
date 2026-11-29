@@ -36,18 +36,20 @@ Changes count_changes(const std::vector<std::vector<unsigned int>>& layer_filame
 
 // What a print spends beside its lane changes, which a filament switch trades them against: it sends a lane
 // to either of two toolheads, so two filaments of one unit can print through a nozzle each and skip the flush
-// between them, at the cost of a tool change.
+// between them, at the cost of a tool change. In seconds, or in mm3 of filament for a switch that saves filament.
 struct Times
 {
-    std::vector<std::vector<std::vector<double>>> flush; // [toolhead][from][to]: the seconds to flush `from` out for `to`
+    std::vector<std::vector<std::vector<double>>> flush; // [toolhead][from][to]: what flushing `from` out for `to` costs
     double                                        tool_change{0.}; // from one toolhead to another
+    double reload{0.}; // a lane loading again into the nozzle that last printed it, after its inlet took it out
     double flush_seconds(int toolhead, int from, int to) const;    // 0 where flush has none
 };
 
 // A print's layers walked with its filaments on toolhead_of and each one's lane behind the switch inlet
 // inlet_of (-1 none). A load counts the filaments it takes out: the one in its toolhead, as count_changes()
 // counts, and the one another toolhead holds through the same inlet, which holds one filament at a time. That
-// one loads again when it next prints. A toolhead flushes only when its nozzle last printed another filament.
+// one loads again when it next prints. A toolhead flushes only when its nozzle last printed another filament,
+// and a load into a nozzle that last printed the same one costs a reload.
 // A layer starts on the toolhead it is on and ends on one the next layer uses.
 struct Run
 {
@@ -55,15 +57,16 @@ struct Run
     int              lane_changes{0};
     int              tool_changes{0};
     int              flushes{0};
-    double           seconds{0.}; // of the flushes and tool changes
+    double           seconds{0.}; // of the flushes, tool changes and reloads, in the units of Times
 };
 Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
         const std::vector<int>& inlet_of, const Times& times);
 
-// toolhead_of with each lane behind a filament switch on whichever of its two toolheads makes the print
-// shorter, no spool moved: one filament at a time goes to the other toolhead its switch reaches (other_of,
+// toolhead_of with each lane behind a filament switch on whichever of its two toolheads costs the print
+// least, no spool moved: one filament at a time goes to the other toolhead its switch reaches (other_of,
 // -1 for a lane the switch cannot send elsewhere) or back, while that lowers run()'s seconds plus
-// lane_seconds for each of its lane changes. A tie keeps a filament where it is.
+// lane_seconds for each of its lane changes. A tie keeps a filament where it is. With Times in mm3 of
+// filament and lane_seconds 0 it is the toolhead that wastes the least filament.
 std::vector<int> switch_in_place(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
                                  const std::vector<int>& other_of, const std::vector<int>& inlet_of, const Times& times,
                                  double lane_seconds);

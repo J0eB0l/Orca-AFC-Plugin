@@ -1195,8 +1195,12 @@ public:
     // Orca: what a print spends beside its lane changes, which a filament switch trades them against: a flush
     // (lane_change_flush) at the highest flow of the filament loaded, a tool change as the time estimate counts it.
     static AFCLayout::Times     lane_change_times(const PrintConfig &config);
+    // Orca: the same in mm3 of filament: a flush's volume, a tool change's prime on the prime tower when there is
+    // one, and the prime of a lane loaded again into the nozzle that last printed it after its inlet took it out.
+    static AFCLayout::Times     lane_change_volumes(const PrintConfig &config);
     // Orca: a filament whose lane is behind a filament switch prints on the other toolhead the switch reaches
-    // (filament_switch_toolhead) when the print is shorter for it. Not on a plate printed by object, whose
+    // (filament_switch_toolhead) when that wastes less filament, or with filament_switch_save_time when the print
+    // is shorter for it. Not on a plate printed by object, whose
     // filaments keep the toolheads of the project.
     bool                        routes_switch_lanes() const;
     // Orca: the toolhead each filament slot's lane feeds in this print, once it is sliced: filament_toolhead, or

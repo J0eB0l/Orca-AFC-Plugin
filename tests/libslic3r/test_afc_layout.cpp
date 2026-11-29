@@ -306,3 +306,59 @@ TEST_CASE("switch_in_place counts the lane changes a filament saves on a nozzle 
     // Each lane change saved is a minute.
     CHECK(switch_in_place(layers, {0, 0}, {1, -1}, {0, -1}, times, 60.) == std::vector<int>{1, 0});
 }
+
+TEST_CASE("run costs a reload for a lane loaded back into the nozzle that last printed it", "[AFCLayout]")
+{
+    // Filaments 0 and 1 share an inlet on toolheads 0 and 1: 1 takes the inlet from 0, which then loads back.
+    Times times;
+    times.reload = 7.;
+    times.flush.assign(2, std::vector<std::vector<double>>(2, std::vector<double>(2, 100.)));
+    const Run walked = run({{0}, {1}, {0}}, {0, 1}, {0, 0}, times);
+    CHECK(walked.flushes == 0);
+    CHECK(walked.lane_changes == 2);
+    CHECK_THAT(walked.seconds, Catch::Matchers::WithinAbs(7., 1e-9));
+}
+
+namespace {
+
+// The filament each switch lane wastes: `flush` mm3 to flush, `prime` mm3 to prime the prime tower at a tool
+// change and to prime a lane loaded back, on `heads` toolheads.
+Times switch_volumes(size_t heads, size_t filaments, double flush, double prime)
+{
+    Times volumes;
+    volumes.tool_change = prime;
+    volumes.reload      = prime;
+    volumes.flush.assign(heads, std::vector<std::vector<double>>(filaments, std::vector<double>(filaments, flush)));
+    return volumes;
+}
+
+} // namespace
+
+TEST_CASE("switch_in_place in filament splits two colors of one inlet when a flush wastes more than the primes", "[AFCLayout]")
+{
+    const std::vector<std::vector<unsigned int>> layers{{0}, {1}, {0}, {1}, {0}};
+    // Four flushes of 100 mm3 on one toolhead against four tool changes and three reloads of 15 mm3 each.
+    const std::vector<int> split = switch_in_place(layers, {0, 0}, {1, 1}, {0, 0}, switch_volumes(2, 2, 100., 15.), 0.);
+    REQUIRE(split.size() == 2);
+    CHECK(split[0] != split[1]);
+    // The primes waste more than the flushes: both stay.
+    CHECK(switch_in_place(layers, {0, 0}, {1, 1}, {0, 0}, switch_volumes(2, 2, 20., 15.), 0.) == std::vector<int>{0, 0});
+    // In time the same print keeps them on one toolhead, each lane change costing a minute.
+    CHECK(switch_in_place(layers, {0, 0}, {1, 1}, {0, 0}, switch_times(10., 10.), 60.) == std::vector<int>{0, 0});
+}
+
+TEST_CASE("switch_in_place routes the lanes of two filament switches each to their own two toolheads", "[AFCLayout]")
+{
+    // Switch 1 (inlets 0 and 1) feeds toolheads 0 and 1, switch 2 (inlets 2 and 3) toolheads 2 and 3. Filaments 0
+    // and 1 share switch 1's inlet A on toolhead 0, filaments 2 and 3 share switch 2's inlet A on toolhead 2.
+    const std::vector<std::vector<unsigned int>> layers{{0, 2}, {1, 3}, {0, 2}, {1, 3}, {0, 2}};
+    const std::vector<int> heads = switch_in_place(layers, {0, 0, 2, 2}, {1, 1, 3, 3}, {0, 0, 2, 2}, switch_volumes(4, 4, 100., 15.), 0.);
+    REQUIRE(heads.size() == 4);
+    CHECK(heads[0] != heads[1]);
+    CHECK(heads[2] != heads[3]);
+    // Each switch's filaments stay on its own two toolheads.
+    for (size_t f = 0; f < 2; ++f) {
+        CHECK(heads[f] < 2);
+        CHECK(heads[f + 2] >= 2);
+    }
+}

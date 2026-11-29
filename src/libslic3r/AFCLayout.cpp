@@ -92,7 +92,8 @@ Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std
         if (const auto last = nozzle.find(head); last != nozzle.end() && last->second != filament) {
             ++out.flushes;
             out.seconds += times.flush_seconds(head, last->second, filament);
-        }
+        } else if (last != nozzle.end())
+            out.seconds += times.reload;
         nozzle[head] = filament;
     };
     for (size_t layer = 0; layer < layer_filaments.size(); ++layer) {

@@ -8365,6 +8365,7 @@ void GCode::append_full_config(const Print &print, std::string &str)
         // filament_toolhead, so these stay out and the config block keeps the lines it had.
         "filament_switch_inlet"sv,
         "filament_switch_toolhead"sv,
+        "filament_switch_save_time"sv,
         // farthest_point_timelapse is a newly-registered printer key (corexy-only timelapse refinement).
         // Excluding it from the config block keeps the config-dump byte-identical for the whole shipping
         // fleet — otherwise every printer's dump would gain a `= 0` line vs the previous baseline, and

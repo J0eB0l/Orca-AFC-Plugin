@@ -1773,6 +1773,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_switch_filaments.clear();
     m_switch_lanes = false;
     m_switch_split = false;
+    m_switch_save_time = print.config().filament_switch_save_time.value;
     const auto* afc = print.full_print_config().option<ConfigOptionBool>("afc_enabled");
     if (!print.is_BBL_printer() && afc && afc->value && print.config().nozzle_diameter.values.size() > 1) {
         m_toolhead_nozzles = print.config().nozzle_diameter.values;
@@ -5774,19 +5775,48 @@ void GCodeViewer::render_legend_toolhead_groups(float window_padding)
         std::string filaments;
         for (int filament : m_switch_filaments)
             filaments += (filaments.empty() ? "" : ", ") + std::to_string(filament);
+        const unsigned count = unsigned(m_switch_filaments.size());
         // TRN %1% is a filament number, or in the plural a list of them such as "9, 12"
-        imgui.text_wrapped(format_wxstr(_L_PLURAL("Filament %1% prints through the filament switch on its other tool, which makes this print shorter.",
-                                                  "Filaments %1% print through the filament switch on their other tool, which makes this print shorter.",
-                                                  unsigned(m_switch_filaments.size())),
-                                        filaments),
-                           ImGui::GetContentRegionAvail().x);
+        const wxString moved = m_switch_save_time ?
+            _L_PLURAL("Filament %1% prints through the filament switch on its other tool, which makes this print shorter.",
+                      "Filaments %1% print through the filament switch on their other tool, which makes this print shorter.", count) :
+            // TRN %1% is a filament number, or in the plural a list of them such as "9, 12"
+            _L_PLURAL("Filament %1% prints through the filament switch on its other tool, which saves filament.",
+                      "Filaments %1% print through the filament switch on their other tool, which saves filament.", count);
+        imgui.text_wrapped(format_wxstr(moved, filaments), ImGui::GetContentRegionAvail().x);
     } else if (m_switch_split)
         // TRN "already": the lanes are where an earlier print or the user left them, which the printer keeps.
-        imgui.text_wrapped(_u8L("The filament switch already feeds filaments of one inlet to different tools: moving one to the other tool would not make this print shorter."),
+        imgui.text_wrapped(m_switch_save_time ?
+                               _u8L("The filament switch already feeds filaments of one inlet to different tools: moving one to the other tool would not make this print shorter.") :
+                               // TRN "already": the lanes are where an earlier print or the user left them, which the printer keeps.
+                               _u8L("The filament switch already feeds filaments of one inlet to different tools: moving one to the other tool would not save filament."),
                            ImGui::GetContentRegionAvail().x);
     else if (m_switch_lanes)
-        imgui.text_wrapped(_u8L("The filament switch keeps its lanes on the tool they are on now: the other tool would not make this print shorter."),
+        imgui.text_wrapped(m_switch_save_time ?
+                               _u8L("The filament switch keeps its lanes on the tool they are on now: the other tool would not make this print shorter.") :
+                               _u8L("The filament switch keeps its lanes on the tool they are on now: the other tool would not save filament."),
                            ImGui::GetContentRegionAvail().x);
+    // What the slice picks a switch lane's toolhead by. A pick slices the plate again.
+    if (m_switch_lanes) {
+        ImGui::Dummy({window_padding, window_padding});
+        // TRN Before the two choices "Save filament" and "Save time": what the slice picks the tool of a lane behind a filament switch by.
+        imgui.text(_u8L("Filament switch:"));
+        bool save_time = m_switch_save_time;
+        ImGui::SameLine();
+        if (imgui.bbl_radio_button(_u8L("Save filament").c_str(), !save_time))
+            save_time = false;
+        ImGui::SameLine();
+        if (imgui.bbl_radio_button(_u8L("Save time").c_str(), save_time))
+            save_time = true;
+        if (save_time != m_switch_save_time) {
+            m_switch_save_time = save_time;
+            wxGetApp().CallAfter([save_time] {
+                wxGetApp().preset_bundle->project_config.set_key_value("filament_switch_save_time", new ConfigOptionBool(save_time));
+                wxGetApp().plater()->set_plater_dirty(true);
+                wxGetApp().plater()->reslice();
+            });
+        }
+    }
     // The lanes that change tools least for this print, and Sync layout to AFC once the spools are moved.
     if (m_toolhead_lanes) {
         ImGui::Dummy({window_padding, window_padding});

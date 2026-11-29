@@ -102,13 +102,19 @@ lines).
 The slice does the same with the spools where they are. A filament sync keeps each slot's inlet and the
 other toolhead its switch reaches with the project (`filament_switch_inlet`, `filament_switch_toolhead`,
 beside `filament_toolhead`), and `ToolOrdering::get_recommended_filament_maps` puts each such filament on
-whichever of its two toolheads makes the print shorter (`AFCLayout::switch_in_place`): `run`'s seconds,
-plus the printer's load and unload times for each lane change. A filament stays on its own toolhead when
+whichever of its two toolheads wastes the least filament (`AFCLayout::switch_in_place` with
+`Print::lane_change_volumes`): the flushing volumes, a prime on the prime tower for each tool change when the
+print has one, and a prime (`prime_volume`) for each lane loaded back into the nozzle that last printed it, a
+lane change wasting nothing else. With the project's `filament_switch_save_time`, which the preview's Filament
+Grouping box sets as Save filament or Save time, it is the toolhead that makes the print shorter instead:
+`run`'s seconds, plus the printer's load and unload times for each lane change. The inlets are numbered across
+the printer's switches (switch * 2 + inlet), so each lane of several switches picks between its own two
+toolheads. A filament stays on its own toolhead when
 the other has a nozzle of another size, as its paths are made for the nozzle of its own, when the other
 toolhead cannot reach its parts, and on a plate printed by object. `Print::lane_toolheads` says where each lane
 was sliced. The prime tower plans its lane change flushes from it, the file's `filament_toolhead` line
 carries it to the agent, and the preview's Filament Grouping box names the filaments that print on the
-other toolhead. When none moves and the printer already has filaments of one inlet on different toolheads,
+other toolhead and says whether that saves filament or time. When none moves and the printer already has filaments of one inlet on different toolheads,
 with a lane still loaded where an earlier print put it or put there by hand, the box says that instead. The
 printer puts a lane a print moved back on its own toolhead once that print is over and the lane is unloaded.
 A layout synced from the dialog names the toolheads itself, and so do trays picked in the print dialog that

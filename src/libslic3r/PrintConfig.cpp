@@ -3287,6 +3287,16 @@ void PrintConfigDef::init_fff_params()
     def->mode = comDevelop;
     def->set_default_value(new ConfigOptionInts{-1});
 
+    // Orca: what a filament switch lane's toolhead is picked by (route_switch_lanes in ToolOrdering): the least
+    // filament wasted (off, the default), or the shortest print. Kept with the project, set in the preview's
+    // Filament Grouping box.
+    def = this->add("filament_switch_save_time", coBool);
+    def->label = L("Filament switch saves time");
+    def->tooltip = L("A lane behind a filament switch prints on whichever of its two tools makes the print shortest. "
+                     "When off, it prints on whichever wastes the least filament.");
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("filament_flush_temp", coInts);
     def->label = L("Flush temperature");
     def->tooltip = L("Temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range.");

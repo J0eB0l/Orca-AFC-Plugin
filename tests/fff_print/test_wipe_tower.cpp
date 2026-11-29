@@ -857,9 +857,10 @@ TEST_CASE("A filament's lane toolhead overrides the project's manual filament ma
 // per toolhead and Purge in prime tower. Both lanes feed toolhead 0 through one inlet of a filament switch, which can
 // send each to toolhead `other` too (0-based, one per filament, -1 = it cannot). A flush between the two is 280 mm3
 // (multifilament_config), so 28 s at the 10 mm3/s set here, and a tool change takes `tool_change` seconds. `heights`
-// is how high each toolhead prints, 0 = as high as the printer.
+// is how high each toolhead prints, 0 = as high as the printer. `save_time` "1" picks each lane's toolhead for the
+// shorter print, "0" for the least filament wasted, where a tool change and a lane loaded back each prime 15 mm3.
 static void slice_behind_filament_switch(Print &print, const char *other, double tool_change, const char *map_mode = "Auto For Flush",
-                                         const char *heights = "0,0")
+                                         const char *heights = "0,0", const char *save_time = "1")
 {
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
     config.set_num_extruders(2);
@@ -878,7 +879,8 @@ static void slice_behind_filament_switch(Print &print, const char *other, double
                                     { "machine_tool_change_time", tool_change },
                                     { "filament_toolhead", "0,0" },
                                     { "filament_switch_inlet", "0,0" },
-                                    { "filament_switch_toolhead", other } });
+                                    { "filament_switch_toolhead", other },
+                                    { "filament_switch_save_time", save_time } });
     size_flush_to_nozzles(config);
     Model model;
     init_print({ cube(10) }, print, model, config);
@@ -923,6 +925,17 @@ TEST_CASE("A filament behind a filament switch keeps its toolhead when the print
     }
     CHECK(print.get_filament_maps() == std::vector<int>{ 1, 1 });
     CHECK(print.lane_toolheads() == std::vector<int>{ 0, 0 });
+}
+
+TEST_CASE("A filament behind a filament switch prints on its other toolhead when that wastes less filament, however long a tool change takes", "[WipeTower]")
+{
+    // A 40 s tool change makes the print longer on two nozzles, but there each change primes 15 mm3 where one
+    // nozzle flushes 280 mm3.
+    Print print;
+    slice_behind_filament_switch(print, "1,1", 40., "Auto For Flush", "0,0", "0");
+    const std::vector<int> sliced = print.get_filament_maps();
+    REQUIRE(sliced.size() == 2);
+    CHECK(sliced[0] != sliced[1]);
 }
 
 TEST_CASE("The prime tower only primes between two filaments a filament switch gives a nozzle each", "[WipeTower]")

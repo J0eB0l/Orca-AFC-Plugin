@@ -1792,9 +1792,11 @@ static std::vector<int> apply_master_extruder_preference(const FilamentGroupCont
 }
 
 // Orca: with Multi-material per toolhead, a filament whose lane is behind a filament switch prints on the other
-// toolhead the switch reaches (filament_switch_toolhead, from AFC) when the print is shorter for it: the flushes
-// that skips against the tool changes it adds, and the lane changes either way, an inlet holding one filament at
-// a time (AFCLayout::switch_in_place). toolhead_of is each filament's toolhead, 0-based. A filament that is not
+// toolhead the switch reaches (filament_switch_toolhead, from AFC) when that wastes less filament, or with
+// filament_switch_save_time when the print is shorter for it: the flushes that skips against the tool changes it
+// adds, and the lane changes either way, an inlet holding one filament at a time (AFCLayout::switch_in_place).
+// Counted in filament, a lane change wastes only the prime of the lane loaded back; in time it also unloads and
+// loads. toolhead_of is each filament's toolhead, 0-based. A filament that is not
 // on its lane's own toolhead stays. So does one whose parts the other toolhead cannot reach (`unreachable`, the
 // filaments per toolhead), or whose nozzle there is of another size, as its paths are made for the nozzle of its
 // own (nozzle_diameter_for_filament).
@@ -1823,9 +1825,13 @@ static void route_switch_lanes(const Print& print, const std::vector<std::vector
             routed      = true;
         }
     }
-    if (routed)
+    if (!routed)
+        return;
+    if (config.filament_switch_save_time.value)
         toolhead_of = AFCLayout::switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, Print::lane_change_times(config),
                                                  config.machine_load_filament_time.value + config.machine_unload_filament_time.value);
+    else
+        toolhead_of = AFCLayout::switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, Print::lane_change_volumes(config), 0.);
 }
 
 // Nozzle-centric grouping. Dispatches by FilamentMapMode and returns a nozzle-aware

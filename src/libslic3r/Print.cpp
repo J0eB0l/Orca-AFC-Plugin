@@ -605,6 +605,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
             || opt_key == "filament_toolhead"
             || opt_key == "filament_switch_inlet"
             || opt_key == "filament_switch_toolhead"
+            || opt_key == "filament_switch_save_time"
             || opt_key == "z_offset"
             || opt_key == "support_multi_bed_types"
             ) {
@@ -5365,18 +5366,33 @@ float Print::lane_change_flush(const PrintConfig &config, unsigned int from, uns
     return float(matrix[index] * config.flush_multiplier.get_at(head)) * factor;
 }
 
-AFCLayout::Times Print::lane_change_times(const PrintConfig &config)
+AFCLayout::Times Print::lane_change_volumes(const PrintConfig &config)
 {
     const size_t     heads     = config.nozzle_diameter.size();
     const size_t     filaments = config.filament_colour.size();
-    AFCLayout::Times times;
-    times.tool_change = config.machine_tool_change_time.value;
-    times.flush.assign(heads, std::vector<std::vector<double>>(filaments, std::vector<double>(filaments, 0.)));
+    AFCLayout::Times volumes;
+    volumes.tool_change = config.enable_prime_tower.value ? config.prime_volume.value : 0.;
+    volumes.reload      = config.prime_volume.value;
+    volumes.flush.assign(heads, std::vector<std::vector<double>>(filaments, std::vector<double>(filaments, 0.)));
     for (size_t head = 0; head < heads; ++head)
         for (size_t from = 0; from < filaments; ++from)
             for (size_t to = 0; to < filaments; ++to)
-                if (const double flow = config.filament_max_volumetric_speed.get_at(to); from != to && flow > 0.)
-                    times.flush[head][from][to] = lane_change_flush(config, unsigned(from), unsigned(to), int(head)) / flow;
+                if (from != to)
+                    volumes.flush[head][from][to] = lane_change_flush(config, unsigned(from), unsigned(to), int(head));
+    return volumes;
+}
+
+AFCLayout::Times Print::lane_change_times(const PrintConfig &config)
+{
+    AFCLayout::Times times = lane_change_volumes(config);
+    times.tool_change      = config.machine_tool_change_time.value;
+    times.reload           = 0.;
+    for (std::vector<std::vector<double>> &head : times.flush)
+        for (std::vector<double> &from : head)
+            for (size_t to = 0; to < from.size(); ++to) {
+                const double flow = config.filament_max_volumetric_speed.get_at(to);
+                from[to]          = flow > 0. ? from[to] / flow : 0.;
+            }
     return times;
 }
 
