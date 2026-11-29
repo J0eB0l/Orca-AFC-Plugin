@@ -269,7 +269,8 @@ Then:
 - In the AFC build, the Device tab's **Update** page shows the printer preset's
   picture (and its name, for a printer of no known model), the AFC version
   installed, the newest on Armored Turtle's `main` and `DEV` branches on GitHub
-  (read every 6 hours), with the new version dot when one is newer, how many
+  (read every 6 hours, and again each time the page opens, at most once a
+  minute), with the new version dot when one is newer, how many
   units and lanes AFC runs, and a **View on GitHub** button. AFC's units get no
   empty AMS rows there.
 - On a printer with Bambu AMS units, the **Update** page also lists each
@@ -277,7 +278,7 @@ Then:
   the AMS units under it, and each BridgeBox display that left its address with
   the printer. Each row shows the firmware installed and the newest out: a BridgeBox's and a
   display's from AFC-Klipper-Add-On's `BridgeBox` branch on GitHub (read every 6
-  hours), an AMS unit's from AFC's AMS updater. **Update** asks first, then
+  hours and as the page opens), an AMS unit's from AFC's AMS updater. **Update** asks first, then
   writes the newest. A BridgeBox gets the image for the chip it reports,
   `signed_s3.bin` for an ESP32-S3 or `signed_c3.bin` for an ESP32-C3; the image
   and its manifest are checked against each other, copied to `bridgebox/` in
@@ -294,7 +295,7 @@ Then:
 - On a printer with a USB BoxTurtle (`AFC_BoxTurtleUSB`), the **Update** page
   lists each one with the firmware its board runs and the newest on
   AFC-Klipper-Add-On's `BridgeBox-turtle` branch, read from the image's
-  manifest every 6 hours. **Update** asks first, checks the image against its
+  manifest every 6 hours and as the page opens. **Update** asks first, checks the image against its
   manifest, copies both to `boxturtle/` in the printer's config folder and runs
   `AFC_TURTLE_FLASH`, which restarts the board into its USB bootloader, writes
   the image with Katapult's `flashtool.py` and waits for the board to report the

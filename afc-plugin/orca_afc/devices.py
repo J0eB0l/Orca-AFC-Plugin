@@ -44,6 +44,7 @@ EVERY = 30.0             # seconds between reads while no update runs; each push
 DISPLAY_STALE = 1800.0   # seconds a display's record may stay as it was: it rewrites it every 10 minutes
 NEWEST_EVERY = 6 * 3600.0  # seconds between reads of the newest firmware on GitHub
 NEWEST_RETRY = 600.0     # ... and before a read that found nothing is tried again
+NEWEST_ASKED = 60.0      # ... and at least this long between the reads the Update page asks for as it opens
 FIRMWARES = "https://raw.githubusercontent.com/J0eB0l/AFC-Klipper-Add-On/BridgeBox/firmwares"
 BRIDGE_IMAGES = {"ESP32S3": FIRMWARES + "/BridgeBox/signed_s3.bin",  # chip -> its signed image
                  "ESP32C3": FIRMWARES + "/BridgeBox/signed_c3.bin"}

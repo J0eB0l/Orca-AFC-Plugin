@@ -1263,6 +1263,20 @@ class BridgeBoxUpdateTest(Case):
                          ("192.168.1.50", "AFC-1.60", "AFC-1.61", True))
         self.assertTrue(all("do" not in row for row in rows.values()))
 
+    def test_the_update_page_opening_reads_github_again(self):
+        self.ready()
+        newer = {"bridge": {"ESP32S3": "AFC-2.95"}, "display": "AFC-1.61"}
+        with mock.patch.object(devices, "read_newest", return_value=newer) as read:
+            self.send({"info": {"command": "get_version"}})  # what OrcaSlicer sends as the page opens
+            self.push(3)
+            self.agent._web.call(lambda: None, 5)
+            self.assertEqual(self.rows(4)[self.BRIDGE]["latest"], "AFC-2.95")
+            # Opened again straight away, it keeps what it just read.
+            self.send({"info": {"command": "get_version"}})
+            self.push(5)
+            self.agent._web.call(lambda: None, 5)
+        self.assertEqual(read.call_count, 1)
+
     def test_a_printer_without_bambu_units_has_none(self):
         del self.fake.webhook["status:"]["AFC"]["Bambu_AMS_1"]
         self.connect()

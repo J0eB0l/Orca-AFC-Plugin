@@ -937,6 +937,7 @@ else:
             self._latest_due = 0.0
             self._newest = {}         # devices.read_newest(): the newest BridgeBox and BoxTurtle firmware on GitHub
             self._newest_due = 0.0
+            self._asked_due = 0.0     # when the Update page opening may have GitHub read again
             # The installer window's reads and answers, every installer.EVERY s, from the first window on.
             self._installer = Worker("AFC printer agent installer", tick=self._installer_tick, every=installer.EVERY)
 
@@ -1456,6 +1457,17 @@ else:
 
             self._web.submit(read)
 
+        def _github_again(self) -> None:
+            """OrcaSlicer asks for the versions each time the Update page opens:
+            AFC's and the firmware's newest on GitHub are then read again at the
+            next push, at most once each devices.NEWEST_ASKED s, instead of
+            waiting out their own timers."""
+            now = time.monotonic()
+            if now < self._asked_due:
+                return
+            self._asked_due = now + devices.NEWEST_ASKED
+            self._latest_due = self._newest_due = 0.0
+
         def _device_job(self, printer: _Printer, row_id: str, state: str = "", message: str = "",
                         progress: int = -1, push: bool = False, arrived: tuple = ()) -> None:
             """What the update the agent runs on a row is doing, shown on the
@@ -1940,6 +1952,7 @@ else:
 
             info, system, pushing, job = part("info"), part("system"), part("pushing"), part("print")
             if info.get("command") == "get_version":
+                self._github_again()
                 reply = {"info": {"command": "get_version", "sequence_id": info.get("sequence_id", ""),
                                   "result": "success",
                                   "module": [{"name": "ota", "sw_ver": printer.version or "1.0.0",
