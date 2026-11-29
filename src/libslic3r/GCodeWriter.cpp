@@ -808,6 +808,7 @@ std::string GCodeWriter::toolchange(unsigned int filament_id, int nozzle_id)
     m_curr_extruder_id = filament_extruder_iter->extruder_id();
     m_curr_filament_extruder[m_curr_extruder_id] = &*filament_extruder_iter;
     m_cached_extruder_idx = get_extruder_index(this->config, filament_id);
+    m_filament_moving     = false;
 
     // return the toolchange command
     // if we are running a single-extruder setup, just set the extruder and return nothing
@@ -1684,7 +1685,7 @@ void GCodeWriter::init_extruder(unsigned int filament_id)
 
 bool GCodeWriter::need_toolchange(unsigned int filament_id)const
 {
-    return filament()==nullptr || filament()->id()!=filament_id;
+    return filament()==nullptr || filament()->id()!=filament_id || m_filament_moving;
 }
 
 void GCodeFormatter::emit_axis(const char axis, const double v, size_t digits) {

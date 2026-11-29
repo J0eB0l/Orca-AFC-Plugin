@@ -60,6 +60,7 @@
 #include <exception>
 #include <iterator>
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/ToolOrdering.hpp"
 #include "libvgcode/include/GCodeInputData.hpp"
 #include "libvgcode/include/ColorRange.hpp"
 #include <optional>
@@ -1771,9 +1772,11 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_toolhead_nozzles.clear();
     m_toolhead_lanes = false;
     m_switch_filaments.clear();
+    m_switch_moves.clear();
     m_switch_lanes = false;
     m_switch_split = false;
     m_switch_save_time = print.config().filament_switch_save_time.value;
+    m_switch_by_layer  = print.config().filament_switch_by_layer.value;
     const auto* afc = print.full_print_config().option<ConfigOptionBool>("afc_enabled");
     if (!print.is_BBL_printer() && afc && afc->value && print.config().nozzle_diameter.values.size() > 1) {
         m_toolhead_nozzles = print.config().nozzle_diameter.values;
@@ -1803,6 +1806,24 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
                     m_switch_filaments.push_back(int(extruder_id) + 1);
                 if (extruder_id < inlets.size() && inlets[extruder_id] >= 0)
                     m_switch_split |= inlet_head.emplace(inlets[extruder_id], sliced[extruder_id]).first->second != sliced[extruder_id];
+            }
+            // A lane filament_switch_by_layer moves between its two toolheads during the print shows on both.
+            std::map<unsigned int, std::set<int>> printed_on;
+            for (const LayerTools& layer_tools : print.tool_ordering())
+                for (unsigned int filament : layer_tools.extruders)
+                    if (filament < layer_tools.switch_toolheads.size())
+                        printed_on[filament].insert(layer_tools.switch_toolheads[filament]);
+            for (auto extruder_id : m_viewer.get_used_extruders_ids()) {
+                const auto heads = printed_on.find(extruder_id);
+                if (heads == printed_on.end() || heads->second.size() < 2)
+                    continue;
+                m_switch_moves.push_back(int(extruder_id) + 1);
+                m_switch_filaments.erase(std::remove(m_switch_filaments.begin(), m_switch_filaments.end(), int(extruder_id) + 1),
+                                         m_switch_filaments.end());
+                for (int head : heads->second)
+                    if (head >= 0 && size_t(head) < m_toolhead_filaments.size() && head != filament_maps[extruder_id] - 1)
+                        m_toolhead_filaments[head].push_back(
+                            {type_opt[extruder_id], color_opt[extruder_id], extruder_id, (bool) (support_filament_opt[extruder_id])});
             }
         }
     }
@@ -5784,18 +5805,32 @@ void GCodeViewer::render_legend_toolhead_groups(float window_padding)
             _L_PLURAL("Filament %1% prints through the filament switch on its other tool, which saves filament.",
                       "Filaments %1% print through the filament switch on their other tool, which saves filament.", count);
         imgui.text_wrapped(format_wxstr(moved, filaments), ImGui::GetContentRegionAvail().x);
-    } else if (m_switch_split)
+    } else if (m_switch_split && m_switch_moves.empty())
         // TRN "already": the lanes are where an earlier print or the user left them, which the printer keeps.
         imgui.text_wrapped(m_switch_save_time ?
                                _u8L("The filament switch already feeds filaments of one inlet to different tools: moving one to the other tool would not make this print shorter.") :
                                // TRN "already": the lanes are where an earlier print or the user left them, which the printer keeps.
                                _u8L("The filament switch already feeds filaments of one inlet to different tools: moving one to the other tool would not save filament."),
                            ImGui::GetContentRegionAvail().x);
-    else if (m_switch_lanes)
+    else if (m_switch_lanes && m_switch_moves.empty())
         imgui.text_wrapped(m_switch_save_time ?
                                _u8L("The filament switch keeps its lanes on the tool they are on now: the other tool would not make this print shorter.") :
                                _u8L("The filament switch keeps its lanes on the tool they are on now: the other tool would not save filament."),
                            ImGui::GetContentRegionAvail().x);
+    if (!m_switch_moves.empty()) {
+        std::string filaments;
+        for (int filament : m_switch_moves)
+            filaments += (filaments.empty() ? "" : ", ") + std::to_string(filament);
+        const unsigned count = unsigned(m_switch_moves.size());
+        // TRN %1% is a filament number, or in the plural a list of them such as "9, 12". The filament switch sends the lane to one tool for some layers and to the other for the rest.
+        const wxString moving = m_switch_save_time ?
+            _L_PLURAL("Filament %1% moves between its two tools during the print, which makes this print shorter.",
+                      "Filaments %1% move between their two tools during the print, which makes this print shorter.", count) :
+            // TRN %1% is a filament number, or in the plural a list of them such as "9, 12". The filament switch sends the lane to one tool for some layers and to the other for the rest.
+            _L_PLURAL("Filament %1% moves between its two tools during the print, which saves filament.",
+                      "Filaments %1% move between their two tools during the print, which saves filament.", count);
+        imgui.text_wrapped(format_wxstr(moving, filaments), ImGui::GetContentRegionAvail().x);
+    }
     // What the slice picks a switch lane's toolhead by. A pick slices the plate again.
     if (m_switch_lanes) {
         ImGui::Dummy({window_padding, window_padding});
@@ -5812,6 +5847,16 @@ void GCodeViewer::render_legend_toolhead_groups(float window_padding)
             m_switch_save_time = save_time;
             wxGetApp().CallAfter([save_time] {
                 wxGetApp().preset_bundle->project_config.set_key_value("filament_switch_save_time", new ConfigOptionBool(save_time));
+                wxGetApp().plater()->set_plater_dirty(true);
+                wxGetApp().plater()->reslice();
+            });
+        }
+        // Whether a lane can also move to its other tool for some layers (filament_switch_by_layer).
+        bool by_layer = m_switch_by_layer;
+        if (imgui.bbl_checkbox(_L("Move lanes between tools by layer"), by_layer) && by_layer != m_switch_by_layer) {
+            m_switch_by_layer = by_layer;
+            wxGetApp().CallAfter([by_layer] {
+                wxGetApp().preset_bundle->project_config.set_key_value("filament_switch_by_layer", new ConfigOptionBool(by_layer));
                 wxGetApp().plater()->set_plater_dirty(true);
                 wxGetApp().plater()->reslice();
             });

@@ -171,7 +171,10 @@ private:
     Polygons shared_printable_area(GCode &gcodegen) const;
 
     // Postprocesses gcode: rotates and moves G1 extrusions and returns result
-    std::string post_process_wipe_tower_moves(const WipeTower::ToolChangeResult& tcr, const Vec2f& translation, float angle) const;
+    // switch_offsets: the extruder offsets of the toolheads the change goes from and to, where filament_switch_by_layer
+    // moves lanes off the toolheads filament_map gives them.
+    std::string post_process_wipe_tower_moves(const WipeTower::ToolChangeResult& tcr, const Vec2f& translation, float angle,
+                                              const std::optional<std::array<Vec2f, 2>>& switch_offsets = std::nullopt) const;
     // Left / right edges of the wipe tower, for the planning of wipe moves.
     const float                                                  m_left;
     const float                                                  m_right;
@@ -888,6 +891,17 @@ protected:
     // retracted and how far the G-code will unretract the incoming one, for an AFC that evens out a change
     // it makes another way.
     void add_afc_retracts(std::string &gcode, unsigned int new_filament_id, double outgoing_retracted);
+    // Orca: filament_switch_by_layer. The toolheads of the layer being printed (LayerTools::switch_toolheads), empty
+    // when the print moves no lane, and per filament the 0-based toolhead it last printed on, -1 for one on no lane.
+    std::vector<int> m_switch_toolheads;
+    std::vector<int> m_switch_printed;
+    // Takes a layer's toolheads at the start of the layer.
+    void set_switch_toolheads(const LayerTools &layer_tools);
+    // The toolhead a filament prints on at this layer.
+    int switch_toolhead(unsigned int filament_id) const;
+    // A change to a lane that prints on another toolhead than it last did moves it there: its filament_map entries
+    // follow, and the line returned goes directly before its T line. Empty when it does not move.
+    std::string switch_lane(unsigned int filament_id);
 
     std::unique_ptr<CoolingBuffer>      m_cooling_buffer;
     std::unique_ptr<SpiralVase>         m_spiral_vase;

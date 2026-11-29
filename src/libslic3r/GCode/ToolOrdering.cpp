@@ -1061,14 +1061,21 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
         return;
 
     // Count the minimum number of tool changes per layer.
-    size_t last_extruder = size_t(-1);
+    size_t            last_extruder = size_t(-1);
+    const LayerTools *last_layer    = nullptr;
+    // Orca: a filament that filament_switch_by_layer moves to another toolhead changes tools to itself.
+    auto moves = [&last_layer](const LayerTools &lt, size_t filament) {
+        return last_layer != nullptr && filament < lt.switch_toolheads.size() && filament < last_layer->switch_toolheads.size() &&
+               lt.switch_toolheads[filament] != last_layer->switch_toolheads[filament];
+    };
     for (LayerTools &lt : m_layer_tools) {
         lt.wipe_tower_partitions = lt.extruders.size();
         if (! lt.extruders.empty()) {
-            if (last_extruder == size_t(-1) || last_extruder == lt.extruders.front())
+            if (last_extruder == size_t(-1) || (last_extruder == lt.extruders.front() && ! moves(lt, last_extruder)))
                 // The first extruder on this layer is equal to the current one, no need to do an initial tool change.
                 -- lt.wipe_tower_partitions;
             last_extruder = lt.extruders.back();
+            last_layer    = &lt;
         }
     }
 
@@ -1800,8 +1807,13 @@ static std::vector<int> apply_master_extruder_preference(const FilamentGroupCont
 // on its lane's own toolhead stays. So does one whose parts the other toolhead cannot reach (`unreachable`, the
 // filaments per toolhead), or whose nozzle there is of another size, as its paths are made for the nozzle of its
 // own (nozzle_diameter_for_filament).
+// With filament_switch_by_layer a lane can also print on its other toolhead for some layers and come back
+// (AFCLayout::switch_by_layer): layer_toolheads gets each layer's toolheads, aligned with layer_filaments, when
+// any lane moves, and toolhead_of the first layer's. That is planned only for a print by layer with no prime
+// tower or the default one, which the G-code and the tower then follow layer by layer.
 static void route_switch_lanes(const Print& print, const std::vector<std::vector<unsigned int>>& layer_filaments,
-                               const std::vector<std::set<int>>& unreachable, std::vector<int>& toolhead_of)
+                               const std::vector<std::set<int>>& unreachable, std::vector<int>& toolhead_of,
+                               std::vector<std::vector<int>>* layer_toolheads)
 {
     if (!print.routes_switch_lanes())
         return;
@@ -1827,11 +1839,20 @@ static void route_switch_lanes(const Print& print, const std::vector<std::vector
     }
     if (!routed)
         return;
-    if (config.filament_switch_save_time.value)
-        toolhead_of = AFCLayout::switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, Print::lane_change_times(config),
-                                                 config.machine_load_filament_time.value + config.machine_unload_filament_time.value);
-    else
-        toolhead_of = AFCLayout::switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, Print::lane_change_volumes(config), 0.);
+    const bool             save_time    = config.filament_switch_save_time.value;
+    const AFCLayout::Times times        = save_time ? Print::lane_change_times(config) : Print::lane_change_volumes(config);
+    const double           lane_seconds = save_time ? config.machine_load_filament_time.value + config.machine_unload_filament_time.value : 0.;
+    const bool by_layer = layer_toolheads != nullptr && config.filament_switch_by_layer.value && !layer_filaments.empty() &&
+                          config.print_sequence != PrintSequence::ByObject && !config.belt_printer.value &&
+                          (!print.has_wipe_tower() || print.wipe_tower_type() == WipeTowerType::Type2);
+    if (!by_layer) {
+        toolhead_of = AFCLayout::switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, times, lane_seconds);
+        return;
+    }
+    std::vector<std::vector<int>> plan = AFCLayout::switch_by_layer(layer_filaments, toolhead_of, other_of, inlet_of, times, lane_seconds);
+    toolhead_of                        = plan.front();
+    if (std::any_of(plan.begin(), plan.end(), [&plan](const std::vector<int>& toolheads) { return toolheads != plan.front(); }))
+        *layer_toolheads = std::move(plan);
 }
 
 // Nozzle-centric grouping. Dispatches by FilamentMapMode and returns a nozzle-aware
@@ -1839,7 +1860,7 @@ static void route_switch_lanes(const Print& print, const std::vector<std::vector
 // invoked — the trivial all-master map is wrapped in a single-nozzle result, so their g-code is
 // unaffected. Multi-extruder (H2D) grouping runs the nozzle-centric FilamentGroup engine;
 // multi-nozzle (H2C/A2L) resolves to a nozzle-granular result.
-MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filament_maps(const std::vector<std::vector<unsigned int>>& layer_filaments, const Print* print, const FilamentMapMode mode, const std::vector<std::set<int>>& physical_unprintables, const std::vector<std::set<int>>& geometric_unprintables, const std::map<int, std::set<NozzleVolumeType>>& unprintable_volumes, const std::unordered_map<int, int>& nozzle_status)
+MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filament_maps(const std::vector<std::vector<unsigned int>>& layer_filaments, const Print* print, const FilamentMapMode mode, const std::vector<std::set<int>>& physical_unprintables, const std::vector<std::set<int>>& geometric_unprintables, const std::map<int, std::set<NozzleVolumeType>>& unprintable_volumes, const std::unordered_map<int, int>& nozzle_status, std::vector<std::vector<int>>* layer_toolheads)
 {
     using namespace MultiNozzleUtils;
 
@@ -1867,7 +1888,7 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
             for (size_t i = 0; i < manual_filament_map.size() && i < lane_toolheads.size(); ++i)
                 if (lane_toolheads[i] >= 0 && size_t(lane_toolheads[i]) < extruder_nums)
                     manual_filament_map[i] = lane_toolheads[i];
-            route_switch_lanes(*print, layer_filaments, geometric_unprintables, manual_filament_map);
+            route_switch_lanes(*print, layer_filaments, geometric_unprintables, manual_filament_map, layer_toolheads);
         }
         auto result = LayeredNozzleGroupResult::create(manual_filament_map, nozzle_list, used_filaments);
         return result ? *result : LayeredNozzleGroupResult();
@@ -1909,7 +1930,7 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
                 ret[i] = (int)i;
         }
         if (print_config.multi_extruder_multi_material.value)
-            route_switch_lanes(*print, layer_filaments, geometric_unprintables, ret);
+            route_switch_lanes(*print, layer_filaments, geometric_unprintables, ret, layer_toolheads);
         auto result_opt = LayeredNozzleGroupResult::create(ret, nozzle_list, used_filaments);
         return result_opt ? *result_opt : LayeredNozzleGroupResult();
     }
@@ -3045,6 +3066,7 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     std::vector<std::vector<unsigned int>> layer_filaments;
     for (auto& lt : m_layer_tools) {
         layer_filaments.emplace_back(lt.extruders);
+        lt.switch_toolheads.clear();
     }
 
     std::vector<unsigned int> used_filaments = collect_sorted_used_filaments(layer_filaments);
@@ -3070,6 +3092,8 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     // Grouping now yields a nozzle-aware LayeredNozzleGroupResult; the
     // extruder-level filament_maps that feeds the ordering/stats below is derived from it.
     MultiNozzleUtils::LayeredNozzleGroupResult grouping_result;
+    // Orca: each layer's toolheads when filament_switch_by_layer moves a lane (route_switch_lanes), else empty.
+    std::vector<std::vector<int>> switch_toolheads;
 
     // The custom-sequence machinery is built before the grouping decision so both the static reorder
     // and the dynamic per-layer plan can share it. Pure local setup (no dependency on the
@@ -3203,7 +3227,7 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     }
     // only check and map in sequence mode, in by object mode, we check the map in print.cpp
     else if (print_config->print_sequence != PrintSequence::ByObject || m_print->objects().size() == 1) {
-        grouping_result = ToolOrdering::get_recommended_filament_maps(layer_filaments, m_print, map_mode, physical_unprintables, geometric_unprintables, filament_unprintable_volumes);
+        grouping_result = ToolOrdering::get_recommended_filament_maps(layer_filaments, m_print, map_mode, physical_unprintables, geometric_unprintables, filament_unprintable_volumes, {}, &switch_toolheads);
         std::vector<int> derived_maps = grouping_result.get_extruder_map(false); // 1-based extruder map
 
         if (map_mode < FilamentMapMode::fmmManual) {
@@ -3353,6 +3377,10 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
 
     for (size_t i = 0; i < filament_sequences.size(); ++i)
         m_layer_tools[i].extruders = std::move(filament_sequences[i]);
+    // A non-BBL printer orders a layer's filaments for the least flushing as if on one nozzle (maps_without_group
+    // above), so each layer's own toolheads do not change its order; they go with the layer for the G-code and the tower.
+    for (size_t i = 0; i < m_layer_tools.size(); ++i)
+        m_layer_tools[i].switch_toolheads = i < switch_toolheads.size() ? std::move(switch_toolheads[i]) : std::vector<int>();
 }
 // Layers are marked for infinite skirt aka draft shield. Not all the layers have to be printed.
 void ToolOrdering::mark_skirt_layers(const PrintConfig &config, coordf_t max_layer_height)

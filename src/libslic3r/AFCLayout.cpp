@@ -54,16 +54,45 @@ double Times::flush_seconds(int toolhead, int from, int to) const
     return flush[toolhead][from][to];
 }
 
-Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
-        const std::vector<int>& inlet_of, const Times& times)
+namespace {
+
+// Where a walk of a print's layers is between two of them.
+struct WalkState
 {
-    Run out;
-    out.loads.assign(toolhead_of.size(), 0);
-    std::map<int, int> loaded; // per toolhead once it loaded, the filament in it, -1 when its inlet took it out
+    std::map<int, int> loaded; // per toolhead once it loaded, the filament in it, -1 when it was taken out
     std::map<int, int> nozzle; // per toolhead, the filament it last printed
     std::map<int, int> holder; // per inlet, the filament loaded through it
+    std::map<int, int> where;  // per filament loaded, the toolhead it is in
     int                active = -1;
+
+    bool operator==(const WalkState& other) const
+    {
+        return active == other.active && loaded == other.loaded && nozzle == other.nozzle && holder == other.holder &&
+               where == other.where;
+    }
+};
+
+// Walks one layer of run() on from `state`, each filament on the toolhead head_of(layer, filament) (-1 not
+// printed), and adds what it spends to `out`, the loads of the filaments `out.loads` has.
+template<class HeadOf>
+void walk_layer(const std::vector<std::vector<unsigned int>>& layer_filaments, size_t layer, const HeadOf& head_of,
+                const std::vector<int>& inlet_of, const Times& times, WalkState& state, Run& out)
+{
+    std::map<int, int>& loaded = state.loaded;
+    std::map<int, int>& nozzle = state.nozzle;
+    std::map<int, int>& holder = state.holder;
+    std::map<int, int>& where  = state.where;
+    int&                active = state.active;
     auto inlet = [&inlet_of](int filament) { return size_t(filament) < inlet_of.size() ? inlet_of[filament] : -1; };
+    // Takes a filament out of the toolhead it is in: 1 when it was in one.
+    auto take_out = [&](int filament) {
+        const auto in = where.find(filament);
+        if (in == where.end())
+            return 0;
+        loaded[in->second] = -1;
+        where.erase(in);
+        return 1;
+    };
     auto print = [&](int head, int filament) {
         if (active >= 0 && active != head) {
             ++out.tool_changes;
@@ -73,22 +102,25 @@ Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std
         const auto held = loaded.find(head);
         if (held != loaded.end() && held->second == filament)
             return;
-        // A load counts the filaments it takes out: the one in its toolhead and the one its inlet holds.
+        // A load counts the filaments it takes out: the one in its toolhead, the one its inlet holds and, for
+        // a lane the switch sends to another toolhead than the one it is in, itself out of that one.
         int unloads = 0;
         if (held != loaded.end() && held->second >= 0) {
             ++unloads;
             holder.erase(inlet(held->second));
+            where.erase(held->second);
         }
+        unloads += take_out(filament);
         if (const int in = inlet(filament); in >= 0) {
-            if (const auto other = holder.find(in); other != holder.end()) {
-                loaded[toolhead_of[other->second]] = -1;
-                ++unloads;
-            }
+            if (const auto other = holder.find(in); other != holder.end() && other->second != filament)
+                unloads += take_out(other->second);
             holder[in] = filament;
         }
-        out.loads[filament] += unloads;
+        if (size_t(filament) < out.loads.size())
+            out.loads[filament] += unloads;
         out.lane_changes += unloads;
-        loaded[head] = filament;
+        loaded[head]    = filament;
+        where[filament] = head;
         if (const auto last = nozzle.find(head); last != nozzle.end() && last->second != filament) {
             ++out.flushes;
             out.seconds += times.flush_seconds(head, last->second, filament);
@@ -96,42 +128,82 @@ Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std
             out.seconds += times.reload;
         nozzle[head] = filament;
     };
-    for (size_t layer = 0; layer < layer_filaments.size(); ++layer) {
-        std::map<int, std::set<int>> on_head;
-        for (unsigned int filament : layer_filaments[layer])
-            if (filament < toolhead_of.size() && toolhead_of[filament] >= 0)
-                on_head[toolhead_of[filament]].insert(int(filament));
-        std::set<int> next, next_heads;
-        if (layer + 1 < layer_filaments.size())
-            for (unsigned int filament : layer_filaments[layer + 1]) {
-                next.insert(int(filament));
-                if (filament < toolhead_of.size() && toolhead_of[filament] >= 0)
-                    next_heads.insert(toolhead_of[filament]);
-            }
-        // The toolhead the layer starts on first, the ones the next layer uses last.
-        std::vector<int> heads;
-        for (const auto& [head, filaments] : on_head)
-            heads.push_back(head);
-        auto rank = [&](int head) { return head == active ? 0 : next_heads.count(head) ? 2 : 1; };
-        std::stable_sort(heads.begin(), heads.end(), [&rank](int a, int b) { return rank(a) < rank(b); });
-        for (int head : heads) {
-            const std::set<int>& filaments = on_head[head];
-            const auto           held      = loaded.find(head);
-            const int            start     = held != loaded.end() && filaments.count(held->second) ? held->second : -1;
-            int                  end       = -1;
-            for (int filament : filaments)
-                if (filament != start && (end < 0 || next.count(filament)))
-                    end = filament;
-            if (start >= 0)
-                print(head, start);
-            for (int filament : filaments)
-                if (filament != start && filament != end)
-                    print(head, filament);
-            if (end >= 0)
-                print(head, end);
+    std::map<int, std::set<int>> on_head;
+    for (unsigned int filament : layer_filaments[layer])
+        if (const int head = head_of(layer, filament); head >= 0)
+            on_head[head].insert(int(filament));
+    std::map<int, int> next; // the next layer's filaments on their toolheads
+    std::set<int>      next_heads;
+    if (layer + 1 < layer_filaments.size())
+        for (unsigned int filament : layer_filaments[layer + 1]) {
+            const int head      = head_of(layer + 1, filament);
+            next[int(filament)] = head;
+            if (head >= 0)
+                next_heads.insert(head);
         }
+    auto next_on = [&next](int filament, int head) {
+        const auto it = next.find(filament);
+        return it != next.end() && it->second == head;
+    };
+    // The toolhead the layer starts on first, the ones the next layer uses last.
+    std::vector<int> heads;
+    for (const auto& [head, filaments] : on_head)
+        heads.push_back(head);
+    auto rank = [&](int head) { return head == active ? 0 : next_heads.count(head) ? 2 : 1; };
+    std::stable_sort(heads.begin(), heads.end(), [&rank](int a, int b) { return rank(a) < rank(b); });
+    for (int head : heads) {
+        const std::set<int>& filaments = on_head[head];
+        const auto           held      = loaded.find(head);
+        const int            start     = held != loaded.end() && filaments.count(held->second) ? held->second : -1;
+        int                  end       = -1;
+        for (int filament : filaments)
+            if (filament != start && (end < 0 || next_on(filament, head)))
+                end = filament;
+        if (start >= 0)
+            print(head, start);
+        for (int filament : filaments)
+            if (filament != start && filament != end)
+                print(head, filament);
+        if (end >= 0)
+            print(head, end);
     }
+}
+
+template<class HeadOf>
+Run walk(const std::vector<std::vector<unsigned int>>& layer_filaments, size_t filaments, const HeadOf& head_of,
+         const std::vector<int>& inlet_of, const Times& times)
+{
+    Run out;
+    out.loads.assign(filaments, 0);
+    WalkState state;
+    for (size_t layer = 0; layer < layer_filaments.size(); ++layer)
+        walk_layer(layer_filaments, layer, head_of, inlet_of, times, state, out);
     return out;
+}
+
+} // namespace
+
+Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
+        const std::vector<int>& inlet_of, const Times& times)
+{
+    return walk(
+        layer_filaments, toolhead_of.size(),
+        [&toolhead_of](size_t, unsigned int filament) { return filament < toolhead_of.size() ? toolhead_of[filament] : -1; },
+        inlet_of, times);
+}
+
+Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<std::vector<int>>& layer_toolheads,
+        const std::vector<int>& inlet_of, const Times& times)
+{
+    size_t filaments = 0;
+    for (const std::vector<int>& toolheads : layer_toolheads)
+        filaments = std::max(filaments, toolheads.size());
+    return walk(
+        layer_filaments, filaments,
+        [&layer_toolheads](size_t layer, unsigned int filament) {
+            return layer < layer_toolheads.size() && filament < layer_toolheads[layer].size() ? layer_toolheads[layer][filament] : -1;
+        },
+        inlet_of, times);
 }
 
 std::vector<int> switch_in_place(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
@@ -159,6 +231,101 @@ std::vector<int> switch_in_place(const std::vector<std::vector<unsigned int>>& l
         }
     }
     return best;
+}
+
+std::vector<std::vector<int>> switch_by_layer(const std::vector<std::vector<unsigned int>>& layer_filaments,
+                                              const std::vector<int>& toolhead_of, const std::vector<int>& other_of,
+                                              const std::vector<int>& inlet_of, const Times& times, double lane_seconds)
+{
+    const std::vector<int>        start  = switch_in_place(layer_filaments, toolhead_of, other_of, inlet_of, times, lane_seconds);
+    const size_t                  layers = layer_filaments.size();
+    std::vector<std::vector<int>> plan(layers, start);
+    auto head_of = [&plan](size_t layer, unsigned int filament) { return filament < plan[layer].size() ? plan[layer][filament] : -1; };
+    auto cost    = [lane_seconds](const Run& walked) { return walked.seconds + walked.lane_changes * lane_seconds; };
+    // The walk of the plan: where it is before each layer and what each layer costs. A change to some layers is
+    // walked again from the layer before them, which ends on a filament the next layer prints, until the walk is
+    // where it was before a layer after them: from there on it costs what it did.
+    std::vector<WalkState> before(layers + 1);
+    std::vector<double>    spent(layers);
+    for (size_t layer = 0; layer < layers; ++layer) {
+        Run walked;
+        before[layer + 1] = before[layer];
+        walk_layer(layer_filaments, layer, head_of, inlet_of, times, before[layer + 1], walked);
+        spent[layer] = cost(walked);
+    }
+    // Each layer walked again spends one; a print with very many runs stops improving once they are spent.
+    size_t budget = 2000000;
+    // The runs of layers that print the same filaments, [first, last).
+    std::vector<std::set<unsigned int>>    sets;
+    std::vector<std::pair<size_t, size_t>> runs;
+    for (size_t layer = 0; layer < layers; ++layer) {
+        std::set<unsigned int> filaments(layer_filaments[layer].begin(), layer_filaments[layer].end());
+        if (!sets.empty() && sets.back() == filaments)
+            runs.back().second = layer + 1;
+        else {
+            sets.push_back(std::move(filaments));
+            runs.emplace_back(layer, layer + 1);
+        }
+    }
+    std::vector<WalkState> walked_before;
+    std::vector<double>    walked_spent;
+    for (bool better = true; better && budget > 0;) {
+        better = false;
+        for (size_t f = 0; f < start.size() && f < other_of.size(); ++f) {
+            if (toolhead_of[f] < 0 || other_of[f] < 0 || other_of[f] == toolhead_of[f])
+                continue;
+            for (size_t r = 0; r < runs.size() && budget > 0; ++r) {
+                if (!sets[r].count((unsigned int) f))
+                    continue;
+                const auto [first, last] = runs[r];
+                const int from           = plan[first][f];
+                const int to             = from == toolhead_of[f] ? other_of[f] : toolhead_of[f];
+                for (size_t layer = first; layer < last; ++layer)
+                    plan[layer][f] = to;
+                const size_t begin = first > 0 ? first - 1 : 0;
+                WalkState    state = before[begin];
+                double       saved = 0.;
+                walked_before.clear();
+                walked_spent.clear();
+                for (size_t layer = begin; layer < layers; ++layer) {
+                    Run walked;
+                    walk_layer(layer_filaments, layer, head_of, inlet_of, times, state, walked);
+                    walked_spent.push_back(cost(walked));
+                    saved += spent[layer] - walked_spent.back();
+                    walked_before.push_back(state);
+                    budget -= std::min<size_t>(budget, 1);
+                    if (layer + 1 >= last && state == before[layer + 1])
+                        break;
+                }
+                if (saved > 1e-6) {
+                    for (size_t i = 0; i < walked_spent.size(); ++i) {
+                        spent[begin + i]      = walked_spent[i];
+                        before[begin + i + 1] = std::move(walked_before[i]);
+                    }
+                    better = true;
+                } else
+                    for (size_t layer = first; layer < last; ++layer)
+                        plan[layer][f] = from;
+            }
+        }
+    }
+    // A layer that does not print a filament keeps it where it last printed, and before its first print where
+    // that is, so the first layer's toolheads are where each filament starts.
+    for (size_t f = 0; f < start.size(); ++f) {
+        int head = -1;
+        for (size_t layer = 0; layer < plan.size() && head < 0; ++layer)
+            if (std::find(layer_filaments[layer].begin(), layer_filaments[layer].end(), (unsigned int) f) != layer_filaments[layer].end())
+                head = plan[layer][f];
+        if (head < 0)
+            continue;
+        for (size_t layer = 0; layer < plan.size(); ++layer) {
+            if (std::find(layer_filaments[layer].begin(), layer_filaments[layer].end(), (unsigned int) f) != layer_filaments[layer].end())
+                head = plan[layer][f];
+            else
+                plan[layer][f] = head;
+        }
+    }
+    return plan;
 }
 
 std::vector<double> rank_units(const std::vector<std::string>& units, const std::vector<double>& seconds,

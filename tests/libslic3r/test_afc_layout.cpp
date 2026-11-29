@@ -362,3 +362,86 @@ TEST_CASE("switch_in_place routes the lanes of two filament switches each to the
         CHECK(heads[f + 2] >= 2);
     }
 }
+
+TEST_CASE("run walks the same toolheads on every layer as it walks one map", "[AFCLayout]")
+{
+    const std::vector<std::vector<unsigned int>> layers{{0, 2}, {0, 1, 2}, {1, 2}, {0}};
+    const std::vector<int>                       heads{0, 0, 1};
+    const Times                                  times = switch_volumes(2, 3, 30., 10.);
+    const Run                                    once  = run(layers, heads, {0, 0, -1}, times);
+    const Run by_layer = run(layers, std::vector<std::vector<int>>(layers.size(), heads), {0, 0, -1}, times);
+    CHECK(by_layer.loads == once.loads);
+    CHECK(by_layer.lane_changes == once.lane_changes);
+    CHECK(by_layer.tool_changes == once.tool_changes);
+    CHECK(by_layer.flushes == once.flushes);
+    CHECK_THAT(by_layer.seconds, Catch::Matchers::WithinAbs(once.seconds, 1e-9));
+}
+
+TEST_CASE("run takes a lane out of its toolhead when it loads into its other one", "[AFCLayout]")
+{
+    Times times;
+    times.tool_change = 10.;
+    times.reload      = 7.;
+    times.flush.assign(2, std::vector<std::vector<double>>(2, std::vector<double>(2, 100.)));
+    // Filament 0 goes to toolhead 1 and back: each move takes it out of the toolhead it was in, toolhead 1 has
+    // printed nothing to flush, and toolhead 0 last printed filament 0, so loading it back costs a reload.
+    const Run back_and_forth = run({{0}, {0}, {0}}, std::vector<std::vector<int>>{{0}, {1}, {0}}, {0}, times);
+    CHECK(back_and_forth.loads == std::vector<int>{2});
+    CHECK(back_and_forth.lane_changes == 2);
+    CHECK(back_and_forth.tool_changes == 2);
+    CHECK(back_and_forth.flushes == 0);
+    CHECK_THAT(back_and_forth.seconds, Catch::Matchers::WithinAbs(2 * 10. + 7., 1e-9));
+    // Filament 1 moves into toolhead 0, which holds filament 0: both come out, and toolhead 0 flushes 0 for 1.
+    const Run into_held = run({{0, 1}, {1}}, std::vector<std::vector<int>>{{0, 1}, {0, 0}}, {-1, 0}, times);
+    CHECK(into_held.loads == std::vector<int>{0, 2});
+    CHECK(into_held.flushes == 1);
+}
+
+TEST_CASE("switch_by_layer moves a lane to its other toolhead for the layers where that shortens the print", "[AFCLayout]")
+{
+    // Filament 0 prints on toolhead 0 and filament 1 on toolhead 1, neither behind the switch; filament 2 is a
+    // switch lane of toolhead 0 that reaches toolhead 1. It prints with filament 0 on the lower half and with
+    // filament 1 on the upper half, so on either toolhead it shares a nozzle for half the print.
+    std::vector<std::vector<unsigned int>> layers(5, {0, 2});
+    layers.insert(layers.end(), 5, {1, 2});
+    const Times                         times = switch_volumes(2, 3, 100., 10.);
+    const std::vector<std::vector<int>> plan  = switch_by_layer(layers, {0, 1, 0}, {-1, -1, 1}, {-1, -1, 0}, times, 60.);
+    REQUIRE(plan.size() == layers.size());
+    for (size_t layer = 0; layer < plan.size(); ++layer) {
+        CHECK(plan[layer] == std::vector<int>{0, 1, layer < 5 ? 1 : 0});
+    }
+    // Walked, the plan beats the best single toolhead for the lane.
+    const std::vector<int> once      = switch_in_place(layers, {0, 1, 0}, {-1, -1, 1}, {-1, -1, 0}, times, 60.);
+    const Run              static_run = run(layers, once, {-1, -1, 0}, times);
+    const Run              moved      = run(layers, plan, {-1, -1, 0}, times);
+    CHECK(moved.seconds + 60. * moved.lane_changes < static_run.seconds + 60. * static_run.lane_changes);
+}
+
+TEST_CASE("switch_by_layer keeps a lane on one toolhead when moving it costs more than it saves", "[AFCLayout]")
+{
+    // One layer of each half: the move's lane changes and flushes outweigh the one flush it saves.
+    const std::vector<std::vector<unsigned int>> layers{{0, 2}, {1, 2}};
+    const std::vector<std::vector<int>> plan = switch_by_layer(layers, {0, 1, 0}, {-1, -1, 1}, {-1, -1, 0}, switch_volumes(2, 3, 100., 10.), 60.);
+    CHECK(plan == std::vector<std::vector<int>>(2, std::vector<int>{0, 1, 0}));
+    // Where switch_in_place() keeps both lanes on one toolhead, so does every layer.
+    const std::vector<std::vector<unsigned int>> alternating{{0}, {1}, {0}, {1}, {0}};
+    CHECK(switch_by_layer(alternating, {0, 0}, {1, 1}, {0, 0}, switch_times(5., 100.), 60.) ==
+          std::vector<std::vector<int>>(5, std::vector<int>{0, 0}));
+}
+
+TEST_CASE("switch_by_layer keeps a filament where it last printed on the layers that do not print it", "[AFCLayout]")
+{
+    // As above with a layer of filament 1 alone between the halves.
+    std::vector<std::vector<unsigned int>> layers(3, {0, 2});
+    layers.push_back({1});
+    layers.insert(layers.end(), 3, {1, 2});
+    const std::vector<std::vector<int>> plan = switch_by_layer(layers, {0, 1, 0}, {-1, -1, 1}, {-1, -1, 0}, switch_volumes(2, 3, 100., 10.), 60.);
+    REQUIRE(plan.size() == layers.size());
+    // The first layer has each filament's first toolhead, filament 1 included though it starts on layer 3.
+    CHECK(plan.front() == std::vector<int>{0, 1, 1});
+    // Layer 3 does not print filament 2, which stays on toolhead 1 until layer 4 moves it.
+    CHECK(plan[3][2] == 1);
+    CHECK(plan[4][2] == 0);
+    // Filament 0 does not print on the upper half and stays on toolhead 0.
+    CHECK(plan.back()[0] == 0);
+}

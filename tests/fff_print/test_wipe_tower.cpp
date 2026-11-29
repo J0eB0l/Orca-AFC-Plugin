@@ -1007,6 +1007,113 @@ TEST_CASE("An AFC change notes the retraction it left and the unretraction it pl
     CHECK_THAT(slice_with_prime_tower(config), !Catch::Matchers::ContainsSubstring("RETRACT="));
 }
 
+// Slices a 10 mm cube with three filaments on two toolheads, with Multi-material per toolhead and Purge in prime tower.
+// Filament 3 prints the walls of every layer from a lane behind a filament switch, which feeds toolhead 0 and can
+// send it to toolhead 1. Filament 1, on toolhead 0, prints the rest of the lower half, and filament 2, on toolhead 1,
+// the rest of the upper half, so on either toolhead the lane shares a nozzle for half the print, a change between
+// two filaments flushing 280 mm3. `by_layer` is filament_switch_by_layer.
+static std::string slice_moving_lane(Print &print, const char *by_layer)
+{
+    DynamicPrintConfig config = multifilament_config(3, { { "sparse_infill_filament_id", 1 },
+                                                          { "internal_solid_filament_id", 1 },
+                                                          { "top_surface_filament_id", 1 },
+                                                          { "bottom_surface_filament_id", 1 },
+                                                          { "outer_wall_filament_id", 3 },
+                                                          { "inner_wall_filament_id", 3 },
+                                                          { "enable_prime_tower", true },
+                                                          { "wipe_tower_x", 50 },
+                                                          { "wipe_tower_y", 50 },
+                                                          { "layer_height", 0.3 },
+                                                          { "gcode_flavor", "klipper" } });
+    config.set_num_extruders(2);
+    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
+                                    { "multi_extruder_multi_material", "1" },
+                                    { "purge_in_prime_tower", "1" },
+                                    { "prime_volume", "15" },
+                                    { "flush_multiplier", "1" },
+                                    { "nozzle_diameter", "0.4,0.4" },
+                                    { "printer_extruder_id", "1,2" },
+                                    { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
+                                    { "extruder_printable_height", "0,0" },
+                                    { "filament_map_mode", "Auto For Flush" },
+                                    { "filament_map", "1,1,1" },
+                                    { "filament_max_volumetric_speed", "10,10,10" },
+                                    { "filament_toolhead", "0,1,0" },
+                                    { "filament_switch_inlet", "-1,-1,0" },
+                                    { "filament_switch_toolhead", "-1,-1,1" },
+                                    { "filament_switch_save_time", "0" },
+                                    { "filament_switch_by_layer", by_layer } });
+    size_flush_to_nozzles(config);
+    Model model;
+    ModelObject *object = model.add_object();
+    object->add_volume(cube(10));
+    object->add_instance();
+    DynamicPrintConfig upper;
+    for (const char *key : { "sparse_infill_filament_id", "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id" })
+        upper.set_key_value(key, new ConfigOptionInt(2));
+    // Every layer range must carry a layer_height (see layer_height_profile_from_ranges).
+    upper.set_key_value("layer_height", new ConfigOptionFloat(0.3));
+    object->layer_config_ranges[{ 5.0, 10.0 }].assign_config(std::move(upper));
+    arrange_objects(model, InfiniteBed{}, ArrangeParams{ scaled(min_object_distance(config)) });
+    for (ModelObject *mo : model.objects) {
+        mo->ensure_on_bed();
+        print.auto_assign_extruders(mo);
+    }
+    print.apply(model, config);
+    print.apply(model, config); // second apply, same reason as slice_with_prime_tower
+    print.validate();
+    print.set_status_silent();
+    print.process();
+    REQUIRE(print.is_step_done(psWipeTower));
+    return Slic3r::Test::gcode(print);
+}
+
+// The lines of `gcode` that start with `prefix`, each with the line after it.
+static std::vector<std::pair<std::string, std::string>> lines_starting(const std::string &gcode, const std::string &prefix)
+{
+    std::vector<std::pair<std::string, std::string>> found;
+    std::istringstream                               lines(gcode);
+    for (std::string line, prev; std::getline(lines, line); prev = line) {
+        if (!found.empty() && found.back().second.empty() && prev.rfind(prefix, 0) == 0)
+            found.back().second = line;
+        if (line.rfind(prefix, 0) == 0)
+            found.emplace_back(line, std::string());
+    }
+    return found;
+}
+
+TEST_CASE("A filament switch lane moves to its other toolhead for the layers where that saves filament", "[WipeTower]")
+{
+    Print             moving;
+    const std::string gcode = slice_moving_lane(moving, "1");
+    const auto        moves = lines_starting(gcode, "; AFC_SWITCH_MOVE ");
+    REQUIRE(!moves.empty());
+    // Each move names filament 3 as its T line does, 0-based, and is directly followed by that T line.
+    for (const auto &[move, next] : moves) {
+        CHECK(move.rfind("; AFC_SWITCH_MOVE T2 TOOLHEAD=", 0) == 0);
+        CHECK(next == "T2");
+    }
+    // The first move sends the lane off the toolhead the header names for it.
+    const std::vector<int> lanes = moving.lane_toolheads();
+    REQUIRE(lanes.size() == 3);
+    CHECK(moves.front().first != "; AFC_SWITCH_MOVE T2 TOOLHEAD=" + std::to_string(lanes[2]));
+    // The lane prints on both toolheads, so the prime tower flushes less than with the lane on one.
+    Print fixed;
+    slice_moving_lane(fixed, "0");
+    CHECK(tower_filament(moving) < tower_filament(fixed));
+}
+
+TEST_CASE("A filament switch lane stays on one toolhead without Move lanes between tools by layer", "[WipeTower]")
+{
+    Print             print;
+    const std::string gcode = slice_moving_lane(print, "0");
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("AFC_SWITCH_MOVE"));
+    for (const LayerTools &layer_tools : print.tool_ordering())
+        CHECK(layer_tools.switch_toolheads.empty());
+    // The option stays out of the file, as the other switch options do.
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("filament_switch_by_layer"));
+}
+
 TEST_CASE("A Snapmaker U1 flushes a fifth of the lane change volume on the prime tower", "[WipeTower]")
 {
     // A U1 forms tips instead of cutting, so a lane change flushes 56 mm3 of the 280 mm3, still more than

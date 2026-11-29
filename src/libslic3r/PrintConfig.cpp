@@ -3297,6 +3297,17 @@ void PrintConfigDef::init_fff_params()
     def->mode = comDevelop;
     def->set_default_value(new ConfigOptionBool(false));
 
+    // Orca: whether a filament switch lane can move to its other toolhead for some layers of the print and come
+    // back (AFCLayout::switch_by_layer), each move a lane change the printer makes between layers. Kept with the
+    // project, set in the preview's Filament Grouping box.
+    def = this->add("filament_switch_by_layer", coBool);
+    def->label = L("Move lanes between tools by layer");
+    def->tooltip = L("A lane behind a filament switch can move to its other tool for the layers where that saves "
+                     "filament or time, as Filament switch saves time picks, and back. When off, each lane prints on "
+                     "one tool for the whole print.");
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("filament_flush_temp", coInts);
     def->label = L("Flush temperature");
     def->tooltip = L("Temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range.");

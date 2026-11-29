@@ -61,6 +61,11 @@ struct Run
 };
 Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
         const std::vector<int>& inlet_of, const Times& times);
+// run() with each layer's own toolheads, layer_toolheads[layer][filament]. A lane its switch sends to another
+// toolhead than the one it is loaded in comes out of that one first, which counts as one of the filaments its
+// load takes out.
+Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<std::vector<int>>& layer_toolheads,
+        const std::vector<int>& inlet_of, const Times& times);
 
 // toolhead_of with each lane behind a filament switch on whichever of its two toolheads costs the print
 // least, no spool moved: one filament at a time goes to the other toolhead its switch reaches (other_of,
@@ -70,6 +75,15 @@ Run run(const std::vector<std::vector<unsigned int>>& layer_filaments, const std
 std::vector<int> switch_in_place(const std::vector<std::vector<unsigned int>>& layer_filaments, const std::vector<int>& toolhead_of,
                                  const std::vector<int>& other_of, const std::vector<int>& inlet_of, const Times& times,
                                  double lane_seconds);
+
+// switch_in_place() for each layer, [layer][filament]: starting from its answer on every layer, one lane behind a
+// switch at a time goes to its other toolhead, or back, for one run of consecutive layers that print the same
+// filaments, while that lowers the cost switch_in_place() counts. A tie keeps the lane where it is. A layer that
+// does not print a filament has it where it last printed, or before its first print where that is, so the first
+// layer's toolheads are each filament's first and a filament only moves on a layer that prints it.
+std::vector<std::vector<int>> switch_by_layer(const std::vector<std::vector<unsigned int>>& layer_filaments,
+                                              const std::vector<int>& toolhead_of, const std::vector<int>& other_of,
+                                              const std::vector<int>& inlet_of, const Times& times, double lane_seconds);
 
 // Each unit's lane change seconds in the order it is preferred: the units named in `preferred` first,
 // in that order, then the others quickest first. The seconds the units measured, sorted, go to them in

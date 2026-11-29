@@ -606,6 +606,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
             || opt_key == "filament_switch_inlet"
             || opt_key == "filament_switch_toolhead"
             || opt_key == "filament_switch_save_time"
+            || opt_key == "filament_switch_by_layer"
             || opt_key == "z_offset"
             || opt_key == "support_multi_bed_types"
             ) {
@@ -5326,12 +5327,15 @@ public:
 
     // Records a change to `filament` and returns the filament its toolhead held before when that is a lane
     // change, else -1: a switch to a toolhead that already holds it, the toolhead's first use in the print
-    // (what it holds then is not known), or a filament with no known toolhead.
-    int change_to(unsigned int filament)
+    // (what it holds then is not known), or a filament with no known toolhead. A lane that filament_switch_by_layer
+    // moves loads into its toolhead on the layer (layer_toolheads, LayerTools::switch_toolheads); the toolhead it
+    // leaves keeps it as what it held, which its nozzle still has to flush.
+    int change_to(unsigned int filament, const std::vector<int> &layer_toolheads = {})
     {
         if (filament >= m_toolheads.size() || m_toolheads[filament] < 0)
             return -1;
-        const auto [held, first_use] = m_held.try_emplace(m_toolheads[filament], int(filament));
+        const int toolhead = filament < layer_toolheads.size() && layer_toolheads[filament] >= 0 ? layer_toolheads[filament] : m_toolheads[filament];
+        const auto [held, first_use] = m_held.try_emplace(toolhead, int(filament));
         const int before             = first_use ? -1 : held->second;
         held->second                 = int(filament);
         return before != int(filament) ? before : -1;
@@ -5717,28 +5721,36 @@ void Print::_make_wipe_tower()
             // priming loads every extruder, else the print starts on the last one.
             const std::vector<int> lane_toolheads = this->lane_toolheads();
             ToolheadLoads toolhead_loads(this->flushes_lane_changes_on_tower() ? lane_toolheads : std::vector<int>());
+            // With filament_switch_by_layer each layer has its own toolheads (LayerTools::switch_toolheads, empty when
+            // no lane moves): a lane loads into the toolhead of the layer that changes to it, and the current filament
+            // changes tools to itself on a layer that prints it on another toolhead than the one it is in.
+            const std::vector<int> &first_toolheads = m_wipe_tower_data.tool_ordering.front().switch_toolheads;
             if (m_config.single_extruder_multi_material_priming)
                 for (unsigned int extruder_id : m_wipe_tower_data.tool_ordering.all_extruders())
-                    toolhead_loads.change_to(extruder_id);
+                    toolhead_loads.change_to(extruder_id, first_toolheads);
             else
-                toolhead_loads.change_to(current_extruder_id);
+                toolhead_loads.change_to(current_extruder_id, first_toolheads);
+            int current_toolhead = current_extruder_id < first_toolheads.size() ? first_toolheads[current_extruder_id] : -1;
             for (auto &layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
                 if (!layer_tools.has_wipe_tower)
                     continue;
                 bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
                 wipe_tower.plan_toolchange((float) layer_tools.wipe_tower_print_z, (float) layer_tools.wipe_tower_layer_height, current_extruder_id,
                                            current_extruder_id, false);
+                const std::vector<int> &layer_toolheads = layer_tools.switch_toolheads;
                 for (const auto extruder_id : layer_tools.extruders) {
+                    const bool moves = extruder_id == current_extruder_id && extruder_id < layer_toolheads.size() &&
+                                       layer_toolheads[extruder_id] != current_toolhead;
                     if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
-                        current_extruder_id) {
+                        current_extruder_id || moves) {
                         float     volume_to_wipe = m_config.prime_volume;
-                        const int lane_from      = toolhead_loads.change_to(extruder_id);
+                        const int lane_from      = toolhead_loads.change_to(extruder_id, layer_toolheads);
                         if ((m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) || lane_from >= 0) {
                             // The filament flushed out: the lane this toolhead held, or the previous tool on a single nozzle.
                             const unsigned int flushed_id = lane_from >= 0 ? unsigned(lane_from) : current_extruder_id;
                             if (lane_from >= 0) {
-                                volume_to_wipe = std::max(volume_to_wipe,
-                                                          lane_change_flush(m_config, flushed_id, extruder_id, lane_toolheads[extruder_id]));
+                                const int toolhead = extruder_id < layer_toolheads.size() ? layer_toolheads[extruder_id] : lane_toolheads[extruder_id];
+                                volume_to_wipe     = std::max(volume_to_wipe, lane_change_flush(m_config, flushed_id, extruder_id, toolhead));
                             } else {
                                 volume_to_wipe = wipe_volumes[current_extruder_id][extruder_id]; // total volume to wipe after this toolchange
                                 volume_to_wipe *= m_config.flush_multiplier.get_at(0);
@@ -5756,8 +5768,9 @@ void Print::_make_wipe_tower()
 
                         // request a toolchange at the wipe tower with at least volume_to_wipe purging amount
                         wipe_tower.plan_toolchange((float) layer_tools.wipe_tower_print_z, (float) layer_tools.wipe_tower_layer_height,
-                                                   current_extruder_id, extruder_id, volume_to_wipe);
+                                                   current_extruder_id, extruder_id, volume_to_wipe, moves);
                         current_extruder_id = extruder_id;
+                        current_toolhead    = extruder_id < layer_toolheads.size() ? layer_toolheads[extruder_id] : -1;
                     }
                 }
                 layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);

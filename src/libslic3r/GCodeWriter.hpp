@@ -83,6 +83,9 @@ public:
     std::string enable_power_loss_recovery(PowerLossRecoveryMode mode);
     // return false if this extruder was already selected
     bool        need_toolchange(unsigned int filament_id) const;
+    // Orca: the current filament moves to another toolhead (filament_switch_by_layer), so changing to it is a tool
+    // change too. The next toolchange() clears it.
+    void        set_filament_moving(bool moving) { m_filament_moving = moving; }
     std::string set_extruder(unsigned int filament_id);
     void init_extruder(unsigned int filament_id);
     // Current parked-retract length of a filament's extruder (share-aware). Used for the
@@ -261,6 +264,7 @@ private:
     bool            m_single_extruder_multi_material;
     std::vector<Extruder*> m_curr_filament_extruder;
     int        m_curr_extruder_id;
+    bool       m_filament_moving{false};
     unsigned int              m_last_acceleration;
     unsigned int              m_last_travel_acceleration;
     std::vector<unsigned int> m_max_travel_acceleration;

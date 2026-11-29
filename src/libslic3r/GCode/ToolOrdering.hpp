@@ -194,6 +194,9 @@ public:
     // it, that is the last one changing tools, or the last one when none does.
     bool                        wipe_tower_layer_ends = true;
     bool                        joins_wipe_tower_layer_below() const { return has_wipe_tower && wipe_tower_print_z != print_z; }
+    // Orca: with filament_switch_by_layer, the 0-based toolhead each filament prints on at this layer, or where it
+    // last printed for one this layer does not print. Empty when the print moves no lane: filament_map holds them.
+    std::vector<int>            switch_toolheads;
     // Custom G-code (color change, extruder switch, pause) to be performed before this layer starts to print.
     const CustomGCode::Item    *custom_gcode = nullptr;
 
@@ -349,7 +352,7 @@ public:
     // extruder-level std::vector<int>. Callers derive the 0/1-based extruder map via
     // result.get_extruder_map(). unprintable_volumes / nozzle_status default empty for the static
     // path; the per-layer engine supplies non-empty values.
-    static MultiNozzleUtils::LayeredNozzleGroupResult get_recommended_filament_maps(const std::vector<std::vector<unsigned int>>& layer_filaments, const Print* print,const FilamentMapMode mode, const std::vector<std::set<int>>& physical_unprintables, const std::vector<std::set<int>>& geometric_unprintables, const std::map<int, std::set<NozzleVolumeType>>& unprintable_volumes = {}, const std::unordered_map<int, int>& nozzle_status = {});
+    static MultiNozzleUtils::LayeredNozzleGroupResult get_recommended_filament_maps(const std::vector<std::vector<unsigned int>>& layer_filaments, const Print* print,const FilamentMapMode mode, const std::vector<std::set<int>>& physical_unprintables, const std::vector<std::set<int>>& geometric_unprintables, const std::map<int, std::set<NozzleVolumeType>>& unprintable_volumes = {}, const std::unordered_map<int, int>& nozzle_status = {}, std::vector<std::vector<int>>* layer_toolheads = nullptr);
 
     // Orca: the suggested spool layout of an AFC printer with several toolheads (AFCLayout.hpp). The
     // toolhead for each filament (-1 for one not printed) that flushes least with at most

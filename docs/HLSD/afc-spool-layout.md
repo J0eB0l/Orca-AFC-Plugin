@@ -121,6 +121,34 @@ A layout synced from the dialog names the toolheads itself, and so do trays pick
 need another slice. Those filaments then stay on the toolhead named (`filament_switch_toolhead` cleared)
 until the filaments are synced again.
 
+With the project's `filament_switch_by_layer` (Move lanes between tools by layer, under Save filament and
+Save time), a lane can also print on its other toolhead for some layers and come back.
+`AFCLayout::switch_by_layer` starts from `switch_in_place`'s answer on every layer and sends one lane at a time
+to its other toolhead, or back, for one run of consecutive layers that print the same filaments, while that
+lowers the same cost. A tie keeps the lane where it is. `run` walks such per-layer toolheads: a lane that loads
+into its other toolhead comes out of the one it is in first, which counts as a lane change, and the nozzle it
+goes to flushes what it last printed. A step walks the print again only from the layer before its run until the
+walk is back where it was, as every layer after that costs what it did, and the search stops after a budget of
+layers walked. A layer that does not print a filament keeps it where it last printed, and before its first
+print where that is, so a lane moves only on a layer that prints it and the first layer's toolheads are where
+each filament starts: `filament_map` and the file's `filament_toolhead`. The plan is made only for a print by
+layer with no prime tower or the default one.
+
+`LayerTools::switch_toolheads` carries each layer's toolheads, and is empty when no lane moves, so the print is
+sliced as without the option then. A layer's filament order does not change, as a non-BBL printer orders a
+layer's filaments as if they shared one nozzle. The G-code looks a filament's toolhead up on the layer being
+printed, keeps a lane's `filament_map` entries on the toolhead it last printed on until it is selected again, and
+changes tools to the current filament when its toolhead changes. Directly before the T line of a lane that prints
+on another toolhead than it last did, it writes `; AFC_SWITCH_MOVE T<filament> TOOLHEAD=<toolhead>`, both
+0-based like the T line and `filament_toolhead`. The AFC plugin turns that into the same
+`AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T<n> EXTRUDER=<extruder> UNLOAD=1` line as at the top of the file: the printer
+takes the lane out of its old toolhead and assigns it to the new one, and the T line then loads it there. The
+prime tower plans the same changes, a move of the current filament as a change to itself, and flushes on the new
+toolhead from the filament its nozzle last printed. `GCodeProcessor` follows the lines for the time estimate and
+the preview. A filament's per-extruder machine settings stay those of its first toolhead, which is accepted as a
+lane only moves between toolheads with nozzles of one size. The preview's Filament Grouping box shows a moving
+lane on both tools and names the filaments that move.
+
 A printer without a filament switch is planned as before: its layout counts lane changes only.
 
 ## Sync layout to AFC

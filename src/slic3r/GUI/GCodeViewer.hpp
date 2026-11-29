@@ -240,6 +240,10 @@ private:
     bool                                       m_switch_lanes{false};
     bool                                       m_switch_split{false};
     bool                                       m_switch_save_time{false};
+    // ... and the used filaments it moves between their two toolheads during the print (numbered from 1), which
+    // show on both, and whether it may (filament_switch_by_layer).
+    std::vector<int>                           m_switch_moves;
+    bool                                       m_switch_by_layer{false};
 
     // bounding box of toolpaths
     BoundingBoxf3 m_paths_bounding_box;

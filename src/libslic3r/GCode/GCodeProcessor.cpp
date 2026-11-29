@@ -3770,6 +3770,7 @@ void GCodeProcessor::reset()
     m_filament_id = std::vector<unsigned char>(MAXIMUM_EXTRUDER_NUMBER, static_cast<unsigned char>(-1));
     m_last_filament_id = std::vector<unsigned char>(MAXIMUM_EXTRUDER_NUMBER, static_cast<unsigned char>(-1));
     m_extruder_id = static_cast<unsigned char>(-1);
+    m_switch_toolheads.clear();
     // clear the multi-nozzle occupancy tracker between slices (the richer hotend-change model's only
     // mutable state). Inert for the single-nozzle fleet (never populated).
     m_nozzle_status_recorder = MultiNozzleUtils::NozzleStatusRecorder{};
@@ -4450,6 +4451,19 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
     // ; Z_HEIGHT:
     if (boost::starts_with(comment, " Z_HEIGHT:")) {
         m_print_z = get_z_height(comment);
+        return;
+    }
+
+    // Orca: "; AFC_SWITCH_MOVE T<filament> TOOLHEAD=<toolhead>", written before the T line of a lane that
+    // filament_switch_by_layer moves to another toolhead.
+    if (static constexpr std::string_view move_tag = " AFC_SWITCH_MOVE T"; boost::starts_with(comment, move_tag)) {
+        static constexpr std::string_view toolhead_tag = " TOOLHEAD=";
+        const char *const end      = comment.data() + comment.size();
+        int               filament = -1, toolhead = -1;
+        const auto        parsed   = std::from_chars(comment.data() + move_tag.size(), end, filament);
+        if (parsed.ec == std::errc() && std::string_view(parsed.ptr, size_t(end - parsed.ptr)).substr(0, toolhead_tag.size()) == toolhead_tag &&
+            std::from_chars(parsed.ptr + toolhead_tag.size(), end, toolhead).ec == std::errc() && filament >= 0 && toolhead >= 0)
+            m_switch_toolheads[filament] = toolhead;
         return;
     }
 
@@ -7156,6 +7170,13 @@ void GCodeProcessor::process_T(const std::string_view command, int nozzle_id)
                 BOOST_LOG_TRIVIAL(error) << "Invalid T command (" << command << ").";
                 return;
             }
+            // Orca: a lane an AFC_SWITCH_MOVE line moved changes to the nozzle of its new toolhead (a non-BBL
+            // printer numbers a nozzle as its toolhead), and selecting it again where it is changes nothing.
+            if (const auto moved = m_switch_toolheads.find(int(eid)); moved != m_switch_toolheads.end() && nozzle_id == -1) {
+                if (int(eid) == curr_filament_id && moved->second == curr_extruder_id)
+                    return;
+                nozzle_id = moved->second;
+            }
             // process_filament_change(int,int) self-gates back to the single-arg model for the
             // single-nozzle fleet, so this call is byte-inert for X1/P1/A1/H2S/A2L.
             process_filament_change(eid, nozzle_id);
@@ -7407,7 +7428,9 @@ void GCodeProcessor::process_filament_change(int id)
     assert(id < m_result.filaments_count);
     int prev_extruder_id = get_extruder_id(false);
     int prev_filament_id = get_filament_id(false);
-    int next_extruder_id = m_filament_maps[id];
+    // Orca: or the toolhead an AFC_SWITCH_MOVE line moved its lane to.
+    const auto moved     = m_switch_toolheads.find(id);
+    int next_extruder_id = moved != m_switch_toolheads.end() ? moved->second : m_filament_maps[id];
     int next_filament_id = id;
     float extra_time = 0;
     unsigned int filament_changes_delta = 0;
@@ -7416,7 +7439,7 @@ void GCodeProcessor::process_filament_change(int id)
     float filament_unload_time_delta = 0.0f;
     float tool_change_time_delta = 0.0f;
 
-    if (prev_filament_id == next_filament_id)
+    if (prev_filament_id == next_filament_id && (moved == m_switch_toolheads.end() || prev_extruder_id == next_extruder_id))
         return;
 
     if (prev_extruder_id != -1)

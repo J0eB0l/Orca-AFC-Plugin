@@ -1765,6 +1765,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_switch_inlet))
     ((ConfigOptionInts,                filament_switch_toolhead))
     ((ConfigOptionBool,                filament_switch_save_time))
+    ((ConfigOptionBool,                filament_switch_by_layer))
     ((ConfigOptionInts,                filament_map_2)) //used for multi nozzle, map filament to the index identified by extruder+nozzle_volume_type
     //((ConfigOptionInts,                filament_extruder_id))
     ((ConfigOptionStrings,             filament_extruder_variant))

@@ -164,6 +164,8 @@ static std::vector<std::string> s_project_options {
     "filament_switch_toolhead",
     // Whether the slice picks a switch lane's toolhead for time rather than filament.
     "filament_switch_save_time",
+    // Whether a switch lane can move to its other toolhead for some layers of the print.
+    "filament_switch_by_layer",
     // Filament Track Switch device state: whether the switch is installed and ready, and
     // whether dynamic per-nozzle filament mapping is active. Persisted with the project and
     // restored from a saved 3mf; reset to false on load and set true only by live device sync.

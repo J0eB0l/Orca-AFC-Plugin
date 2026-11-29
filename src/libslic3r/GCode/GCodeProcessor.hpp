@@ -1345,6 +1345,9 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         float m_pressure_advance;
         ExtrusionRole m_extrusion_role;
         std::vector<int> m_filament_maps;
+        // Orca: per filament, the 0-based toolhead an "; AFC_SWITCH_MOVE T<filament> TOOLHEAD=<toolhead>" line moved
+        // its lane to (filament_switch_by_layer); its T lines change to that toolhead instead of m_filament_maps'.
+        std::map<int, int> m_switch_toolheads;
         std::vector<unsigned char> m_last_filament_id;
         std::vector<unsigned char> m_filament_id;
         unsigned char m_extruder_id;

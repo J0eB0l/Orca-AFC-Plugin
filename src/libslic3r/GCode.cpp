@@ -56,6 +56,7 @@
 #include <Eigen/Geometry>
 #include <Shiny/ShinyMacros.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
@@ -1713,7 +1714,14 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
 
-        std::string tcr_rotated_gcode = post_process_wipe_tower_moves(tcr, wipe_tower_offset, wipe_tower_rotation);
+        // Orca: with filament_switch_by_layer the change goes from the toolhead the current lane is on to the one
+        // the new lane prints on at this layer.
+        std::optional<std::array<Vec2f, 2>> switch_offsets;
+        if (!gcodegen.m_switch_toolheads.empty() && !tcr.priming && new_extruder_id >= 0 && gcodegen.writer().filament() != nullptr)
+            switch_offsets = std::array<Vec2f, 2>{
+                gcodegen.m_config.extruder_offset.get_at(gcodegen.writer().filament()->extruder_id()).cast<float>(),
+                gcodegen.m_config.extruder_offset.get_at(size_t(gcodegen.switch_toolhead(new_extruder_id))).cast<float>()};
+        std::string tcr_rotated_gcode = post_process_wipe_tower_moves(tcr, wipe_tower_offset, wipe_tower_rotation, switch_offsets);
 
         gcode += gcodegen.writer().unlift(); // Make sure there is no z-hop (in most cases, there isn't).
 
@@ -1792,7 +1800,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             // or a switch to another physical extruder (whose firmware Tn may dock) can travel.
             const bool tool_may_travel = !gcodegen.config().change_filament_gcode.value.empty()
                 || (gcodegen.writer().filament() != nullptr
-                    && gcodegen.writer().filament()->extruder_id() != get_extruder_index(*m_print_config, new_extruder_id));
+                    && int(gcodegen.writer().filament()->extruder_id()) != gcodegen.switch_toolhead(new_extruder_id));
             if (will_go_down && tool_may_travel && gcodegen.config().enable_prime_tower) {
                 restore_layer_z_str += gcodegen.writer().travel_to_z(current_z, "Restore layer Z before toolchange");
                 check_add_eol(restore_layer_z_str);
@@ -2000,13 +2008,14 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
     // This function postprocesses gcode_original, rotates and moves all G1 extrusions and returns resulting gcode
     // Starting position has to be supplied explicitely (otherwise it would fail in case first G1 command only contained one coordinate)
-    std::string WipeTowerIntegration::post_process_wipe_tower_moves(const WipeTower::ToolChangeResult& tcr, const Vec2f& translation, float angle) const
+    std::string WipeTowerIntegration::post_process_wipe_tower_moves(const WipeTower::ToolChangeResult& tcr, const Vec2f& translation, float angle,
+                                                                    const std::optional<std::array<Vec2f, 2>>& switch_offsets) const
     {
         Vec2f extruder_offset;
         if (m_single_extruder_multi_material)
             extruder_offset = m_extruder_offsets[0].cast<float>();
         else
-            extruder_offset = m_extruder_offsets[tcr.initial_tool].cast<float>();
+            extruder_offset = switch_offsets ? (*switch_offsets)[0] : m_extruder_offsets[tcr.initial_tool].cast<float>();
 
         std::istringstream gcode_str(tcr.gcode);
         std::string gcode_out;
@@ -2065,10 +2074,10 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             if (line == "[change_filament_gcode]") {
                 // BBS
                 if (!m_single_extruder_multi_material) {
-                    extruder_offset = m_extruder_offsets[tcr.new_tool].cast<float>();
+                    extruder_offset = switch_offsets ? (*switch_offsets)[1] : m_extruder_offsets[tcr.new_tool].cast<float>();
 
                     // If the extruder offset changed, add an extra move so everything is continuous
-                    if (extruder_offset != m_extruder_offsets[tcr.initial_tool].cast<float>()) {
+                    if (extruder_offset != (switch_offsets ? (*switch_offsets)[0] : m_extruder_offsets[tcr.initial_tool].cast<float>())) {
                         std::ostringstream oss;
                         oss << std::fixed << std::setprecision(3)
                             << "G1 X" << transformed_pos.x() - extruder_offset.x()
@@ -3681,6 +3690,16 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // If the tool ordering has been pre-calculated by Print class for wipe tower already, reuse it.
         tool_ordering = print.tool_ordering();
         tool_ordering.assign_custom_gcodes(print);
+        // Orca: with filament_switch_by_layer moving a lane, each lane the print uses starts on the toolhead of the
+        // first layer, which is the one filament_toolhead in the header gives it.
+        if (!tool_ordering.layer_tools().empty() && !tool_ordering.layer_tools().front().switch_toolheads.empty()) {
+            const std::vector<int> &first = tool_ordering.layer_tools().front().switch_toolheads;
+            const std::vector<int>  lanes = print.lane_toolheads();
+            m_switch_printed.assign(first.size(), -1);
+            for (unsigned int filament : tool_ordering.all_extruders())
+                if (filament < first.size() && filament < lanes.size() && lanes[filament] >= 0)
+                    m_switch_printed[filament] = first[filament];
+        }
         float temp_max_additional_fan = tool_ordering.cal_max_additional_fan(print.config());
         if(temp_max_additional_fan > max_additional_fan )
                         max_additional_fan = temp_max_additional_fan;
@@ -5089,10 +5108,63 @@ size_t GCode::cur_extruder_index() const
 
 size_t GCode::get_extruder_id(unsigned int filament_id) const
 {
+    // Orca: with filament_switch_by_layer a lane is on the toolhead it last printed on while it is the current
+    // filament, and on its toolhead of the layer being printed otherwise. The per-extruder machine settings a
+    // filament's column resolves (get_filament_config_index, get_nozzle_config_index) stay those of its first
+    // toolhead: they collapse onto one toolhead, which a move accepts as it only goes between toolheads of the
+    // same nozzle size (route_switch_lanes).
+    if (!m_switch_toolheads.empty()) {
+        if (m_writer.filament() != nullptr && m_writer.filament()->id() == filament_id)
+            return m_writer.filament()->extruder_id();
+        if (filament_id < m_switch_toolheads.size() && m_switch_toolheads[filament_id] >= 0)
+            return size_t(m_switch_toolheads[filament_id]);
+    }
     if (m_print) {
         return m_print->get_extruder_id(filament_id);
     }
     return 0;
+}
+
+int GCode::switch_toolhead(unsigned int filament_id) const
+{
+    if (filament_id < m_switch_toolheads.size() && m_switch_toolheads[filament_id] >= 0)
+        return m_switch_toolheads[filament_id];
+    return int(get_extruder_id(filament_id));
+}
+
+void GCode::set_switch_toolheads(const LayerTools &layer_tools)
+{
+    if (m_switch_printed.empty())
+        return;
+    if (!layer_tools.switch_toolheads.empty())
+        m_switch_toolheads = layer_tools.switch_toolheads;
+    // update_layer_related_config() put back the first layer's map: each lane is where it last printed.
+    for (size_t filament = 0; filament < m_switch_printed.size(); ++filament)
+        if (m_switch_printed[filament] >= 0) {
+            if (filament < m_config.filament_map.values.size())
+                m_config.filament_map.values[filament] = m_switch_printed[filament] + 1;
+            if (filament < m_writer.config.filament_map.values.size())
+                m_writer.config.filament_map.values[filament] = m_switch_printed[filament] + 1;
+        }
+    const Extruder *current = m_writer.filament();
+    m_writer.set_filament_moving(current != nullptr && current->id() < m_switch_printed.size() && m_switch_printed[current->id()] >= 0 &&
+                                 switch_toolhead(current->id()) != m_switch_printed[current->id()]);
+}
+
+std::string GCode::switch_lane(unsigned int filament_id)
+{
+    if (filament_id >= m_switch_printed.size() || m_switch_printed[filament_id] < 0)
+        return std::string();
+    const int toolhead = switch_toolhead(filament_id);
+    if (toolhead < 0 || toolhead == m_switch_printed[filament_id])
+        return std::string();
+    m_switch_printed[filament_id] = toolhead;
+    if (filament_id < m_config.filament_map.values.size())
+        m_config.filament_map.values[filament_id] = toolhead + 1;
+    if (filament_id < m_writer.config.filament_map.values.size())
+        m_writer.config.filament_map.values[filament_id] = toolhead + 1;
+    // The filament as the T line numbers it and the toolhead as filament_toolhead does, both 0-based.
+    return "; AFC_SWITCH_MOVE T" + std::to_string(filament_id) + " TOOLHEAD=" + std::to_string(toolhead) + "\n";
 }
 
 size_t GCode::get_filament_config_index(int filament_id) const
@@ -6767,6 +6839,7 @@ LayerResult GCode::process_layer(
     // BBS: don't use lazy_raise when enable spiral vase
     gcode += this->change_layer(print_z);  // this will increase m_layer_index
     update_layer_related_config(m_layer_index);
+    set_switch_toolheads(layer_tools);
     update_placeholder_parser_with_variant_params();
     m_layer = &layer;
     m_object_layer_over_raft = false;
@@ -8366,6 +8439,7 @@ void GCode::append_full_config(const Print &print, std::string &str)
         "filament_switch_inlet"sv,
         "filament_switch_toolhead"sv,
         "filament_switch_save_time"sv,
+        "filament_switch_by_layer"sv,
         // farthest_point_timelapse is a newly-registered printer key (corexy-only timelapse refinement).
         // Excluding it from the config block keeps the config-dump byte-identical for the whole shipping
         // fleet — otherwise every printer's dump would gain a `= 0` line vs the previous baseline, and
@@ -8479,6 +8553,19 @@ void GCode::forget_lane_change_retraction(int old_extruder_id)
 // RETRACT (the outgoing filament's retraction) and UNRETRACT (the incoming unretraction, without restart
 // extra). The AFC plugin puts them on the T line of a file going to an AFC that evens the difference out; the
 // T line itself stays what any slicer writes.
+// The start of the last line of gcode that is the T line `command`, as custom_gcode_changes_tool reads one, or npos.
+static size_t toolchange_line(const std::string &gcode, const std::string &command)
+{
+    for (size_t pos = gcode.rfind(command); pos != std::string::npos; pos = pos == 0 ? std::string::npos : gcode.rfind(command, pos - 1)) {
+        const size_t line_start = gcode.rfind('\n', pos) == std::string::npos ? 0 : gcode.rfind('\n', pos) + 1;
+        const size_t end        = pos + command.size();
+        if (gcode.find_first_not_of(" \t", line_start) != pos || (end < gcode.size() && !std::isspace((unsigned char) gcode[end]) && gcode[end] != ';'))
+            continue;
+        return line_start;
+    }
+    return std::string::npos;
+}
+
 void GCode::add_afc_retracts(std::string &gcode, unsigned int new_filament_id, double outgoing_retracted)
 {
     if (m_print == nullptr || m_writer.get_gcode_flavor() != gcfKlipper || m_config.single_extruder_multi_material)
@@ -8486,19 +8573,13 @@ void GCode::add_afc_retracts(std::string &gcode, unsigned int new_filament_id, d
     const auto *afc_enabled = m_print->full_print_config().option<ConfigOptionBool>("afc_enabled");
     if (afc_enabled == nullptr || !afc_enabled->value)
         return;
-    // The last line that is the T of the incoming filament, as custom_gcode_changes_tool reads one.
-    const std::string command = m_writer.toolchange_prefix() + std::to_string(new_filament_id);
-    for (size_t pos = gcode.rfind(command); pos != std::string::npos; pos = pos == 0 ? std::string::npos : gcode.rfind(command, pos - 1)) {
-        const size_t line_start = gcode.rfind('\n', pos) == std::string::npos ? 0 : gcode.rfind('\n', pos) + 1;
-        const size_t end        = pos + command.size();
-        if (gcode.find_first_not_of(" \t", line_start) != pos || (end < gcode.size() && !std::isspace((unsigned char) gcode[end]) && gcode[end] != ';'))
-            continue;
-        char note[80];
-        std::snprintf(note, sizeof(note), "; AFC retraction: RETRACT=%.3f UNRETRACT=%.3f\n", outgoing_retracted,
-                      m_writer.get_extruder_retracted_length(int(new_filament_id)));
-        gcode.insert(line_start, note);
+    const size_t line_start = toolchange_line(gcode, m_writer.toolchange_prefix() + std::to_string(new_filament_id));
+    if (line_start == std::string::npos)
         return;
-    }
+    char note[80];
+    std::snprintf(note, sizeof(note), "; AFC retraction: RETRACT=%.3f UNRETRACT=%.3f\n", outgoing_retracted,
+                  m_writer.get_extruder_retracted_length(int(new_filament_id)));
+    gcode.insert(line_start, note);
 }
 
 void GCode::synchronize_toolchange_position(const ToolchangePositionState &before, const std::string &emitted_gcode)
@@ -11081,7 +11162,7 @@ void GCode::update_placeholder_parser_with_variant_params()
 
 std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bool by_object, int toolchange_temp_override, bool defer_temp_wait)
 {
-    int new_extruder_id = get_extruder_id(new_filament_id);
+    int new_extruder_id = switch_toolhead(new_filament_id);
     if (!m_writer.need_toolchange(new_filament_id))
         return "";
 
@@ -11313,12 +11394,17 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     new_filament_e_feedrate = new_filament_e_feedrate == 0 ? 100 : new_filament_e_feedrate;
 
     // set volumetric speed of outer wall ,ignore per obejct,just use default setting
-    float outer_wall_volumetric_speed = get_outer_wall_volumetric_speed(m_config, *m_print, new_filament_id, (int)new_fi, get_extruder_id(new_filament_id));
+    float outer_wall_volumetric_speed = get_outer_wall_volumetric_speed(m_config, *m_print, new_filament_id, (int)new_fi, new_extruder_id);
     float         wipe_avoid_pos_x            = 110.f;
     // Logical nozzle grouping (null on paths that don't populate it) + null-safe nozzle ids.
     auto group_result   = m_print->get_layered_nozzle_group_result();
     int  old_nozzle_id  = nozzle_id_for_gcode_placeholder(group_result, old_filament_id, old_extruder_id, m_layer_index);
     int  next_nozzle_id = nozzle_id_for_gcode_placeholder(group_result, (int) new_filament_id, new_extruder_id, m_layer_index);
+    // Orca: the grouping result keeps each lane on its first toolhead; a non-BBL printer numbers a nozzle as its extruder.
+    if (!m_switch_toolheads.empty()) {
+        old_nozzle_id  = old_extruder_id;
+        next_nozzle_id = new_extruder_id;
+    }
     DynamicConfig dyn_config;
     dyn_config.set_key_value("outer_wall_volumetric_speed", new ConfigOptionFloat(outer_wall_volumetric_speed));
     dyn_config.set_key_value("previous_extruder", new ConfigOptionInt(old_filament_id));
@@ -11486,10 +11572,12 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     //BBS: don't add T[next extruder] if there is no T cmd on filament change
      //We inform the writer about what is happening, but we may not use the resulting gcode.
     const double outgoing_retracted = m_writer.filament() ? m_writer.get_extruder_retracted_length((int) m_writer.filament()->id()) : 0.;
+    const std::string switch_move   = switch_lane(new_filament_id);
     std::string toolchange_command = m_writer.toolchange(new_filament_id, next_nozzle_id);
     if (Extruder *fil = m_writer.filament())
         fil->set_config_index((int)get_filament_config_index((int)fil->id()));
-    forget_lane_change_retraction(old_extruder_id);
+    // A lane that moves to another toolhead loads into it afresh, as on a lane change.
+    forget_lane_change_retraction(switch_move.empty() ? old_extruder_id : new_extruder_id);
     // See imex_suppresses_bare_toolchange() — only suppress the print-start initial
     // T<n> in parallel modes (the user's imex_mode_gcode + machine_start_gcode owns
     // tool activation there). Mid-print T<n> emits normally; Print::validate blocks
@@ -11502,6 +11590,9 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         // user provided his own toolchange gcode, no need to do anything
     }
     add_afc_retracts(gcode, new_filament_id, outgoing_retracted);
+    if (!switch_move.empty())
+        if (const size_t line = toolchange_line(gcode, m_writer.toolchange_prefix() + std::to_string(new_filament_id)); line != std::string::npos)
+            gcode.insert(line, switch_move);
 
     // Set the temperature if the wipe tower didn't (not needed for non-single extruder MM)
     if (m_config.single_extruder_multi_material && !m_config.enable_prime_tower) {
