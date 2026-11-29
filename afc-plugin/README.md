@@ -216,8 +216,14 @@ Then:
   runs before CHANGE_TOOL. A print file carries the toolhead of each lane
   behind a switch: one `AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T<n> EXTRUDER=<extruder> UNLOAD=1`
   line per T number before its first command, for the toolhead that filament
-  was sliced for. AFC puts a lane such a line moved back on its unit's own
-  extruder once the print is over and the lane is out of its toolhead. An
+  was sliced for. With "Move lanes between tools by layer", a file can move a
+  lane to the switch's other toolhead and back during the print: the
+  `; AFC_SWITCH_MOVE T<n> TOOLHEAD=<toolhead>` line the AFC build writes before
+  such a `T` line gets the same `AFC_BRIDGEBOX_SWITCH_ASSIGN` line after it,
+  for that toolhead, which unloads the lane from the one it leaves, and the
+  `T` line then loads it in the new one. AFC puts a lane such a line moved
+  back on its unit's own extruder once the print is over and the lane is out
+  of its toolhead. An
   inlet holds one lane at a time, so a lane another one
   took out of its toolhead loads again when it next prints: back in a toolhead
   that last printed it, its `T` line gets the file's prime volume as

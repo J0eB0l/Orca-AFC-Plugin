@@ -64,13 +64,21 @@ rewrites the file for what AFC does with it:
   chamber temperature, with the cavity fan blip around M191. The U1 holds its
   chamber with the top cover's mode above and waits for it with its own
   `WAIT_CHAMBER_TEMP`, which Snapmaker's U1 start G-code runs once the bed is hot.
+- **Lanes that move between toolheads.** With "Move lanes between tools by
+  layer", the AFC build of OrcaSlicer writes `; AFC_SWITCH_MOVE T<n>
+  TOOLHEAD=<toolhead>` before the T line of a filament that prints on another
+  toolhead than where it last printed. The line stays, with the T number its T
+  line prints, and from there on the purges of a lane behind a filament switch
+  that feeds that toolhead are worked out for it there: back in a toolhead
+  that last printed it, it gets the prime volume, as a lane its inlet took out
+  does.
 
 Only Klipper files are changed. Apart from that rewrite, the agent adds
 moonraker-timelapse's frames to a file when the print dialog's Timelapse switch
 is on (add_timelapse_frames()), and on a printer with a filament switch the
 lines that put each lane behind it on the toolhead its filament was sliced for
-(add_switch_lines()). Nothing here talks to the network or to OrcaSlicer, so
-all of it is unit-tested.
+and move it where the file moves it (add_switch_lines()). Nothing here talks to
+the network or to OrcaSlicer, so all of it is unit-tested.
 """
 
 from __future__ import annotations
@@ -112,6 +120,10 @@ _FILAMENT_GRAMS = re.compile(r"^; filament used \[g\] = (.*)$", re.M)
 _ANY_T_LINE = re.compile(r"^[ \t]*T(\d{1,3})(?=[ \t;\r\n]|$)", re.M)
 # A line add_switch_lines() wrote, as protocol.switch_assign_gcode() words it for a T number.
 _SWITCH_LINE = re.compile(r"^AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T\d+ EXTRUDER=[A-Za-z0-9_\-]+ UNLOAD=1[ \t]*(\r?\n|\Z)", re.M)
+# The line the AFC build of OrcaSlicer writes before the T line of a filament that prints on another toolhead than
+# where it last printed: that T number and the toolhead, numbered as filament_toolhead numbers them.
+SWITCH_MOVE_NOTE = "; AFC_SWITCH_MOVE "
+_SWITCH_MOVE = re.compile(r"^; AFC_SWITCH_MOVE T(\d{1,3}) TOOLHEAD=(\d{1,3})[ \t]*(\r?\n)", re.M)
 _CHAMBER_LINE = re.compile(r"^[ \t]*M1([49])1(?=[ \t;\r\n]|$)", re.I)
 # The cavity fan OrcaSlicer runs around M191 when the printer has an auxiliary fan.
 _AUX_FAN_ON = re.compile(r"^[ \t]*M106 P2 S255[ \t]*\r?\n$")
@@ -373,10 +385,12 @@ class Plan:
     the toolhead it feeds and the spool's flow K. A filament missing from
     `tools` keeps its number; one missing from `toolheads` gets no purge.
     `inlets` names the filament switch inlet of a filament whose lane is
-    behind one (Snapshot.switch_inlet())."""
+    behind one (Snapshot.switch_inlet()), and `switch_toolheads` the
+    toolheads that switch can move its lane to (switch_outlets())."""
     tools: dict = field(default_factory=dict)
     toolheads: dict = field(default_factory=dict)
     inlets: dict = field(default_factory=dict)
+    switch_toolheads: dict = field(default_factory=dict)
     flow_k: dict = field(default_factory=dict)
     top_cover: bool = False  # the printer reports a U1 top cover on
     retraction: bool = False  # AFC evens out the file's toolchange retraction (Snapshot.toolchange_retraction)
@@ -477,6 +491,8 @@ def transform(text: str, plan: Plan, settings: FileSettings | None = None) -> Re
     record = TOOLS_NOTE + ",".join(str(t) for t in tools) if any(t != f for f, t in enumerate(tools)) else ""
 
     lines = text.splitlines(keepends=True)
+    toolheads = dict(plan.toolheads)  # as the file's switch moves change them
+    moved = {}            # filament -> the toolhead the file's last switch move slices it for
     loaded = {}           # toolhead -> filament it holds, or held last
     through = {}          # filament switch inlet -> the filament loaded through it
     taken_out = set()     # filaments their inlet took out of their toolhead for another one
@@ -509,11 +525,27 @@ def transform(text: str, plan: Plan, settings: FileSettings | None = None) -> Re
             elif line.startswith(TOWER_CHANGE_END):
                 in_tower_change = False
             elif not in_config:
-                match = _RETRACTION_NOTE.match(line)
-                noted = match.groups() if match else None
+                move = _SWITCH_MOVE.match(line) if line.startswith(SWITCH_MOVE_NOTE) else None
+                if move:
+                    # The lane of the T line below leaves its toolhead; the note above is that T line's.
+                    noted = note
+                    number, head = int(move.group(1)), int(move.group(2))
+                    filament = filament_of.get(number, number)
+                    moved[filament] = head
+                    if head in plan.switch_toolheads.get(filament, ()):
+                        toolheads[filament] = head
+                        taken_out.add(filament)
+                    line = line[:move.start(1)] + str(renumber.get(number, number)) + line[move.end(1):]
+                else:
+                    match = _RETRACTION_NOTE.match(line)
+                    noted = match.groups() if match else None
             out.append(line)
             continue
         if in_config or not first:
+            out.append(line)
+            continue
+        if first == "A" and _SWITCH_LINE.match(line):
+            noted = note  # add_switch_lines() wrote it after a switch move, before the T line the note is for
             out.append(line)
             continue
 
@@ -526,17 +558,18 @@ def transform(text: str, plan: Plan, settings: FileSettings | None = None) -> Re
                 active = filament
                 purge = 0.0
                 sliced_before = -1
-                if settings.tower_flushes and settings.sliced_toolhead(filament) >= 0:
-                    sliced_before = sliced.get(settings.sliced_toolhead(filament), -1)
-                    sliced[settings.sliced_toolhead(filament)] = filament
-                if settings.purges and filament in plan.toolheads:
-                    head = plan.toolheads[filament]
+                sliced_head = moved.get(filament, settings.sliced_toolhead(filament))
+                if settings.tower_flushes and sliced_head >= 0:
+                    sliced_before = sliced.get(sliced_head, -1)
+                    sliced[sliced_head] = filament
+                if settings.purges and filament in toolheads:
+                    head = toolheads[filament]
                     before = loaded.get(head, -1)
                     loaded[head] = filament
                     # An inlet holds one lane: the one it held leaves its toolhead, and so its inlet.
                     inlet = plan.inlets.get(filament)
                     held = through.get(inlet, filament)
-                    if held != filament and plan.toolheads.get(held) != head:
+                    if held != filament and toolheads.get(held) != head:
                         taken_out.add(held)
                     if before != filament and through.get(plan.inlets.get(before)) == before:
                         del through[plan.inlets[before]]
@@ -617,6 +650,18 @@ def add_timelapse_frames(text: str) -> str:
     return _LAYER_CHANGE.sub(lambda m: TIMELAPSE_FRAME + m.group(1) + m.group(0), text)
 
 
+def switch_outlets(snapshot: Snapshot, tool: int) -> dict:
+    """Toolhead -> the AFC extruder that feeds it from an outlet of the
+    filament switch the lane of T<tool> goes through (Switch.extruder_for()).
+    Empty for a lane on no switch; leaves out an outlet not in use and a name
+    AFC would not take."""
+    lane = snapshot.lane_for_tool(tool)
+    switch = snapshot.switch_of(lane.name) if lane is not None else None
+    heads = {extruder_index_from_name(outlet.extruder) for outlet in switch.outlets} if switch is not None else ()
+    out = {head: switch.extruder_for(head) for head in heads if head >= 0}
+    return {head: extruder for head, extruder in out.items() if is_safe_lane_name(extruder)}
+
+
 def switch_extruders(tools: dict, snapshot: Snapshot, settings: FileSettings) -> dict:
     """T number -> the AFC extruder its lane behind a filament switch goes to
     for a file, in the order of the T numbers: the toolhead its filaments were
@@ -626,13 +671,9 @@ def switch_extruders(tools: dict, snapshot: Snapshot, settings: FileSettings) ->
     and a toolhead the switch does not feed."""
     out = {}
     for tool, filaments in sorted(tools.items()):
-        lane = snapshot.lane_for_tool(tool)
-        switch = snapshot.switch_of(lane.name) if lane is not None else None
-        if switch is None:
-            continue
         heads = {settings.sliced_toolhead(filament) for filament in filaments}
-        extruder = switch.extruder_for(heads.pop()) if len(heads) == 1 else ""
-        if is_safe_lane_name(extruder):
+        extruder = switch_outlets(snapshot, tool).get(heads.pop(), "") if len(heads) == 1 else ""
+        if extruder:
             out[tool] = extruder
     return out
 
@@ -640,8 +681,9 @@ def switch_extruders(tools: dict, snapshot: Snapshot, settings: FileSettings) ->
 def plan_switches(plan: Plan, text: str, snapshot: Snapshot, settings: FileSettings) -> None:
     """Put each filament a file prints whose lane is behind a filament switch
     on the toolhead the file's switch lines send that lane to
-    (switch_extruders()), so its purges are worked out for that toolhead, and
-    name its inlet, which it shares with the other lanes plumbed into it."""
+    (switch_extruders()), so its purges are worked out for that toolhead,
+    name its inlet, which it shares with the other lanes plumbed into it, and
+    the toolheads the file's switch moves can put it on."""
     tools = {}
     for filament in sorted(filament for filaments in tool_filaments(text).values() for filament in filaments):
         tools.setdefault(plan.tools.get(filament, filament), []).append(filament)
@@ -651,8 +693,12 @@ def plan_switches(plan: Plan, text: str, snapshot: Snapshot, settings: FileSetti
     for tool, filaments in tools.items():
         lane = snapshot.lane_for_tool(tool)
         inlet = snapshot.switch_inlet(lane.unit) if lane is not None else None
-        for filament in filaments if inlet else ():
-            plan.inlets[filament] = inlet
+        heads = set(switch_outlets(snapshot, tool))
+        for filament in filaments:
+            if inlet:
+                plan.inlets[filament] = inlet
+            if heads:
+                plan.switch_toolheads[filament] = heads
 
 
 def switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> list:
@@ -665,10 +711,17 @@ def switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> list:
 
 
 def add_switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> str:
-    """The file with its switch_lines() before its first command, in place of
-    those an earlier print left there. A file that prints no lane behind a
-    filament switch comes back as it was."""
-    text = _SWITCH_LINE.sub("", text)
+    """The file with its switch_lines() before its first command, and after
+    each `; AFC_SWITCH_MOVE T<n> TOOLHEAD=<toolhead>` the line that puts the
+    lane of T<n> on that toolhead, unloading it first, for the T line below to
+    load it there. These take the place of those an earlier print left. A file
+    that prints no lane behind a filament switch comes back as it was."""
+    def move(match):
+        tool = int(match.group(1))
+        extruder = switch_outlets(snapshot, tool).get(int(match.group(2)), "")
+        return match.group(0) + switch_assign_gcode(extruder, tool=tool) + match.group(3) if extruder else match.group(0)
+
+    text = _SWITCH_MOVE.sub(move, _SWITCH_LINE.sub("", text))
     lines = switch_lines(text, snapshot, settings)
     return insert_after_header(text, ("\r\n" if "\r\n" in text else "\n").join(lines)) if lines else text
 

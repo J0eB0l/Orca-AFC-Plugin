@@ -621,6 +621,95 @@ class SwitchLinesTest(unittest.TestCase):
         self.assertEqual(self.added(out), out)
 
 
+def switch_move(tool, toolhead):
+    return "; AFC_SWITCH_MOVE T%d TOOLHEAD=%d\n" % (tool, toolhead)
+
+
+class SwitchMoveTest(unittest.TestCase):
+    """A file sliced with "Move lanes between tools by layer": T0 for extruder5 and T1 for extruder4, then T0 moves
+    to extruder4 and back."""
+    HEAD = SwitchLinesTest.HEAD
+    START = "PRINT_START TOOL=0\nT0\nG1 X1 E1\nT1\nG1 X2 E1\n"
+    BODY = START + switch_move(0, 4) + "T0\nG1 X3 E1\n" + switch_move(0, 5) + "T0\nG1 X4 E1\n"
+    CONFIG = config_block(extra="; filament_toolhead = 5,4,0\n; prime_volume = 45\n")
+
+    def prepared(self, text, mapping=None, snap=None):
+        """The file as the G-code step and the print dialog write it."""
+        snap = snap or switch_snapshot()
+        settings = g.FileSettings.from_config(g.read_config_block(text))
+        plan = g.plan_for(snap, 3, mapping, settings)
+        g.plan_switches(plan, text, snap, settings)
+        return g.add_switch_lines(g.transform(text, plan, settings).text, snap, settings)
+
+    def test_a_move_gets_the_line_that_puts_its_lane_on_that_toolhead(self):
+        text = self.HEAD + self.BODY + self.CONFIG
+        out = g.add_switch_lines(text, switch_snapshot(), g.FileSettings.from_config(g.read_config_block(text)))
+        self.assertEqual(out, self.HEAD + assign(0, "extruder5") + assign(1, "extruder4") + self.START
+                         + switch_move(0, 4) + assign(0, "extruder4") + "T0\nG1 X3 E1\n"
+                         + switch_move(0, 5) + assign(0, "extruder5") + "T0\nG1 X4 E1\n" + self.CONFIG)
+
+    def test_purges_follow_the_lane_to_its_new_toolhead(self):
+        lines = self.prepared(self.HEAD + self.BODY + self.CONFIG).splitlines()
+        # On extruder4 it changes from T1; back on extruder5, which last printed it, it primes.
+        self.assertEqual([line for line in lines if line[:1] == "T"],
+                         ["T0", "T1", "T0 PURGE_LENGTH=" + g._format(110 / area(1.75), 1),
+                          "T0 PURGE_LENGTH=" + g._format(45 / area(1.75), 1)])
+
+    def test_a_move_the_switch_cannot_make_stays_but_changes_nothing(self):
+        def unmoved(body, snap):
+            moves = [line + "\n" for line in body.splitlines() if line.startswith("; AFC_SWITCH_MOVE")]
+            out = self.prepared(self.HEAD + body + self.CONFIG, snap=snap)
+            self.assertEqual([line + "\n" for line in out.splitlines() if line.startswith("; AFC_SWITCH_MOVE")], moves)
+            for move in moves:
+                out, body = out.replace(move, ""), body.replace(move, "")
+            self.assertEqual(out, self.prepared(self.HEAD + body + self.CONFIG, snap=snap))
+
+        snap = switch_snapshot()
+        del snap.switches[0].lanes["lane4"]
+        unmoved(self.BODY, snap)  # T0's lane is on no switch
+        # The switch does not feed toolhead 0, where T2's lane is: T0 stays on extruder5, which holds it.
+        unmoved(self.START + "T2\nG1 X3 E1\n" + switch_move(0, 0) + "T0\nG1 X4 E1\n", switch_snapshot())
+
+    def test_a_file_printed_again_gets_its_lines_once(self):
+        once = self.prepared(self.HEAD + self.BODY + self.CONFIG)
+        self.assertEqual(self.prepared(once), once)
+        windows = self.prepared((self.HEAD + self.BODY + self.CONFIG).replace("\n", "\r\n"))
+        self.assertEqual(windows, once.replace("\n", "\r\n"))
+        self.assertEqual(self.prepared(windows), windows)
+
+    def test_a_renumbered_file_moves_the_lane_of_its_t_number(self):
+        text = self.HEAD + self.BODY + self.CONFIG
+        out = self.prepared(text, {0: 7})
+        lines = out.splitlines()
+        self.assertEqual([line for line in lines if "T7" in line and line[:1] != "T"],
+                         [assign(7, "extruder5").strip(), switch_move(7, 4).strip(), assign(7, "extruder4").strip(),
+                          switch_move(7, 5).strip(), assign(7, "extruder5").strip()])
+        self.assertNotIn("T0", out)
+        # Printed again with each filament on its own T number, it is the file as sliced was.
+        self.assertEqual(self.prepared(out), self.prepared(text))
+
+    def test_the_retraction_note_reaches_the_t_line_below_the_move(self):
+        snap = switch_snapshot()
+        snap.toolchange_retraction = True
+        body = self.START + NOTE + switch_move(0, 4) + "T0\nG1 X3 E1\n"
+        out = self.prepared(self.HEAD + body + self.CONFIG, snap=snap)
+        self.assertIn(NOTE + switch_move(0, 4) + assign(0, "extruder4") + "T0 PURGE_LENGTH=%s RETRACT=5.000 "
+                      "UNRETRACT=0.000\n" % g._format(110 / area(1.75), 1), out)
+        self.assertEqual(self.prepared(out, snap=snap), out)
+        # Printed again for an AFC that does not even it out, the T line loses the lengths.
+        self.assertEqual(self.prepared(out), self.prepared(self.HEAD + body + self.CONFIG))
+
+    def test_the_prime_tower_flushes_a_move_as_sliced(self):
+        # Filament 2, sliced for toolhead 1, moves to toolhead 0 after filament 0: the tower flushes that change.
+        plan = g.Plan(toolheads={0: 0, 1: 0, 2: 1}, switch_toolheads={2: {0, 1}})
+        body = tower_change(0) + tower_change(2) + switch_move(2, 0) + tower_change(2)
+        lines = g.transform(body + config_block(extra=TOWER), plan).text.splitlines()
+        self.assertEqual([line for line in lines if line[:1] == "T"], ["T0", "T2", "T2"])
+        # Off the tower, the change is AFC's to purge.
+        lines = g.transform("T0\nT2\n" + switch_move(2, 0) + "T2\n" + config_block(extra=TOWER), plan).text.splitlines()
+        self.assertEqual(lines[3], "T2 PURGE_LENGTH=" + g._format(200 / area(2.85), 1))
+
+
 # A U1 with "Support air filtration" on; filaments 0-2 soften at 45, 70 and 110 °C.
 U1 = ("; printer_model = Snapmaker U1\n; support_air_filtration = 1\n"
       "; temperature_vitrification = 45,70,110\n")
