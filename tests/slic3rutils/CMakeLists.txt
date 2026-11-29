@@ -12,6 +12,7 @@ add_executable(${_TEST_NAME}_tests
     test_device_access.cpp
     test_moonraker_files.cpp
     test_moonraker_printer_agent.cpp
+    test_moonraker_filament_sources.cpp
     test_network_discovery.cpp
     test_filament_bitmap_utils.cpp
     test_colour_picker_field.cpp
@@ -22,6 +23,7 @@ add_executable(${_TEST_NAME}_tests
     test_device_progress.cpp
     test_device_manager_integration.cpp
     test_web_media_controller.cpp
+    test_part_plate.cpp
     test_scene_raycaster.cpp
     test_scene_benchmark.cpp
     test_lazy.cpp
