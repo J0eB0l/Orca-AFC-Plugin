@@ -2198,3 +2198,20 @@ class AutoLanesTest(unittest.TestCase):
         self.assertFalse(afc_agent.auto_lanes(""))
         self.assertFalse(afc_agent.auto_lanes("{"))
         self.assertFalse(afc_agent.auto_lanes('["lanes"]'))
+
+
+class U1StartTest(unittest.TestCase):
+    def test_a_lane_behind_a_switch_starts_on_the_toolhead_it_was_sliced_for(self):
+        # The U1's map table names the toolhead the file's switch lines put each lane on, so AFC
+        # does not take it for a remap made on the printer and move the T number back.
+        import test_gcode
+        from orca_afc.protocol import U1PrintOptions
+        snap = test_gcode.switch_snapshot()
+        snap.u1_print = U1PrintOptions(True, False, False, False)
+        lines = test_gcode.SwitchLinesTest
+        for toolheads, table in (("5,4,0", "[[0,5],[1,4],[2,0]]"), ("4,5,0", "[[0,4],[1,5],[2,0]]"),
+                                 ("", "[[0,4],[1,5],[2,0]]")):  # sliced for no toolhead: where the lanes are
+            text = lines.HEAD + lines.BODY + test_gcode.config_block(
+                extra="; filament_toolhead = %s\n" % toolheads if toolheads else "")
+            with self.subTest(toolheads=toolheads):
+                self.assertIn('MAP_TABLE="%s"' % table, afc_agent.u1_start("f.gcode", text, afc_agent.PrintJob(), snap))

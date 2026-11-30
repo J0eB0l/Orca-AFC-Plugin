@@ -790,6 +790,11 @@ def u1_start(name: str, text: str, job: PrintJob, snapshot) -> str:
         lane = snapshot.lane_for_tool(tool)
         if lane is not None and lane.extruder_index >= 0:
             toolheads[tool] = lane.extruder_index
+    # A lane behind a filament switch starts where the file's switch lines put it, not where it is now:
+    # AFC takes a toolhead in this table that differs from its own for a remap made on the printer.
+    settings = gcode.FileSettings.from_config(gcode.read_config_block(text))
+    for tool, extruder in gcode.switch_extruders(gcode.tool_filaments(text), snapshot, settings).items():
+        toolheads[tool] = protocol.extruder_index_from_name(extruder)
     options = protocol.U1PrintOptions(True, job.bed_level, job.flow_calibrate, job.time_lapse)
     return protocol.u1_start_print_gcode(name, options, toolheads, gcode.tool_usage(text))
 
