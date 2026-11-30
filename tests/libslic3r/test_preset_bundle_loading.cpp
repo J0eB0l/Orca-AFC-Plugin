@@ -3004,37 +3004,6 @@ TEST_CASE("A tool changer keeps a filament for every tool", "[Preset][Bundle]")
     CHECK(bundle.filament_presets.size() == 4);
 }
 
-// A filament sync on a tool changer with fewer lanes loaded than tools leaves a shorter list, which is
-// then topped up to the tool count. The slicer sizes the flush matrix by filament_colour and refuses to
-// slice when the two disagree, so the filaments added there get their colors and maps as well.
-TEST_CASE("Topping a tool changer's filament list up to its tool count adds their colors", "[Preset][Bundle]")
-{
-    const size_t tools = 4;
-    PresetBundle bundle;
-    select_multi_nozzle_printer(bundle, tools, false);
-    bundle.set_num_filaments(tools, std::string("#FF0000"));
-    // What a sync of three loaded lanes writes before the top-up.
-    const std::vector<std::string> synced = { "#FFF144", "#FFFFFF", "#C12E1F" };
-    bundle.filament_presets.resize(synced.size());
-    bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values       = synced;
-    bundle.project_config.option<ConfigOptionStrings>("filament_multi_colour")->values = synced;
-    bundle.project_config.option<ConfigOptionStrings>("filament_colour_type")->values  = { "0", "0", "0" };
-    bundle.project_config.option<ConfigOptionInts>("filament_map")->values             = { 1, 1, 1 };
-
-    bundle.update_multi_material_filament_presets();
-
-    REQUIRE(bundle.filament_presets.size() == tools);
-    const auto &config = bundle.project_config;
-    CHECK(config.option<ConfigOptionStrings>("filament_colour")->size() == tools);
-    CHECK(config.option<ConfigOptionStrings>("filament_multi_colour")->size() == tools);
-    CHECK(config.option<ConfigOptionStrings>("filament_colour_type")->size() == tools);
-    CHECK(config.option<ConfigOptionInts>("filament_map")->size() == tools);
-    const size_t heads = config.option<ConfigOptionFloats>("flush_multiplier")->size();
-    CHECK(config.option<ConfigOptionFloats>("flush_volumes_matrix")->size() == tools * tools * heads);
-    const std::vector<std::string> &colors = config.option<ConfigOptionStrings>("filament_colour")->values;
-    CHECK(std::vector<std::string>(colors.begin(), colors.begin() + synced.size()) == synced);
-}
-
 // The app config keeps each printer's filament list. The next start (load_selections) and a switch
 // back to the printer with remember_printer_config on (update_selections) restore it from there: a
 // shared-nozzle printer gets back the one filament it was left with, a tool changer still gets one
@@ -8248,31 +8217,32 @@ TEST_CASE("A project with fewer filaments than tools fills every filament slot",
     const size_t head_count = bundle.project_config.opt<ConfigOptionFloats>("flush_multiplier")->values.size();
     CHECK(bundle.project_config.opt<ConfigOptionFloats>("flush_volumes_matrix")->values.size() == colors.size() * colors.size() * head_count);
 
-    SECTION("an overwriting sync with two empty tools keeps those slots") {
-        Preset &filament = add_inmemory_preset(bundle.filaments, "Test PLA");
-        filament.filament_id = "GFSL00";
-        filament.config.option<ConfigOptionStrings>("filament_type", true)->values = { "PLA" };
+    Preset &filament = add_inmemory_preset(bundle.filaments, "Test PLA");
+    filament.filament_id = "GFSL00";
+    filament.config.option<ConfigOptionStrings>("filament_type", true)->values = { "PLA" };
 
-        auto tray = [](const std::string &filament_id, const std::string &color, const std::string &slot_id, bool placeholder) {
-            DynamicPrintConfig tray_config;
-            tray_config.set_key_value("filament_id", new ConfigOptionStrings{ filament_id });
-            tray_config.set_key_value("filament_colour", new ConfigOptionStrings{ color });
-            tray_config.set_key_value("filament_colour_type", new ConfigOptionStrings{ "1" });
-            tray_config.set_key_value("filament_multi_colour", new ConfigOptionStrings{ color });
-            tray_config.set_key_value("filament_type", new ConfigOptionStrings{ "PLA" });
-            tray_config.set_key_value("ams_id", new ConfigOptionStrings{ "0" });
-            tray_config.set_key_value("slot_id", new ConfigOptionStrings{ slot_id });
-            tray_config.set_key_value("filament_slot_placeholder", new ConfigOptionBools{ placeholder });
-            return tray_config;
-        };
+    auto tray = [](const std::string &filament_id, const std::string &color, const std::string &slot_id, bool placeholder) {
+        DynamicPrintConfig tray_config;
+        tray_config.set_key_value("filament_id", new ConfigOptionStrings{ filament_id });
+        tray_config.set_key_value("filament_colour", new ConfigOptionStrings{ color });
+        tray_config.set_key_value("filament_colour_type", new ConfigOptionStrings{ "1" });
+        tray_config.set_key_value("filament_multi_colour", new ConfigOptionStrings{ color });
+        tray_config.set_key_value("filament_type", new ConfigOptionStrings{ "PLA" });
+        tray_config.set_key_value("ams_id", new ConfigOptionStrings{ "0" });
+        tray_config.set_key_value("slot_id", new ConfigOptionStrings{ slot_id });
+        tray_config.set_key_value("filament_slot_placeholder", new ConfigOptionBools{ placeholder });
+        return tray_config;
+    };
+    std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
+    std::map<int, AMSMapInfo> maps;
+    MergeFilamentInfo merge_info;
+
+    SECTION("an overwriting sync with two empty tools keeps those slots") {
         bundle.filament_ams_list.emplace(0, tray(filament.filament_id, "#123456", "0", false));
         bundle.filament_ams_list.emplace(1, tray(filament.filament_id, "#654321", "1", false));
         bundle.filament_ams_list.emplace(2, tray("", "", "2", true));
         bundle.filament_ams_list.emplace(3, tray("", "", "3", true));
 
-        std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
-        std::map<int, AMSMapInfo> maps;
-        MergeFilamentInfo merge_info;
         const std::string kept_color = colors[2];
         CHECK(bundle.sync_ams_list(unknowns, false, maps, false, merge_info) == tool_count);
 
@@ -8281,6 +8251,25 @@ TEST_CASE("A project with fewer filaments than tools fills every filament slot",
         CHECK(colors[1] == "#654321");
         CHECK(colors[2] == kept_color);
         CHECK(colors[3] == kept_color);
+    }
+
+    // The top-up to one filament per tool must not leave the color arrays a slot short, since the
+    // slicer checks the flush matrix, sized by the filament list, against filament_colour.
+    SECTION("an overwriting sync of fewer filaments than tools keeps a color for every filament") {
+        bundle.filament_ams_list.emplace(0, tray(filament.filament_id, "#123456", "0", false));
+        bundle.filament_ams_list.emplace(1, tray(filament.filament_id, "#654321", "1", false));
+        bundle.filament_ams_list.emplace(2, tray(filament.filament_id, "#135790", "2", false));
+
+        CHECK(bundle.sync_ams_list(unknowns, false, maps, false, merge_info) == tool_count);
+
+        REQUIRE(colors.size() == tool_count);
+        CHECK(colors[0] == "#123456");
+        CHECK(colors[1] == "#654321");
+        CHECK(colors[2] == "#135790");
+        CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_colour_type")->values.size() == tool_count);
+        CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_multi_colour")->values.size() == tool_count);
+        CHECK(bundle.project_config.opt<ConfigOptionInts>("filament_map")->values.size() == tool_count);
+        CHECK(bundle.project_config.opt<ConfigOptionFloats>("flush_volumes_matrix")->values.size() == tool_count * tool_count * head_count);
     }
 }
 
