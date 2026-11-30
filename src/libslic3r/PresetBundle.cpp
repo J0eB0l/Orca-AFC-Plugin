@@ -4354,6 +4354,19 @@ void PresetBundle::set_num_filaments(unsigned int n, std::string new_color)
     else {
         filament_presets.resize(n);
     }
+    resize_filament_slots(n, new_color);
+    // Sync filament multi colour
+    ConfigOptionStrings *filament_color       = project_config.option<ConfigOptionStrings>("filament_colour");
+    ConfigOptionStrings *filament_multi_color = project_config.option<ConfigOptionStrings>("filament_multi_colour");
+    for (size_t i = 0; i < n; i++) {
+        filament_multi_color->values[i] = filament_color->values[i];
+    }
+
+    update_multi_material_filament_presets();
+}
+
+void PresetBundle::resize_filament_slots(size_t n, const std::string &new_color)
+{
     ConfigOptionStrings* filament_color = project_config.option<ConfigOptionStrings>("filament_colour");
     ConfigOptionStrings *filament_multi_color = project_config.option<ConfigOptionStrings>("filament_multi_colour");
     ConfigOptionStrings* filament_color_type = project_config.option<ConfigOptionStrings>("filament_colour_type");
@@ -4368,11 +4381,9 @@ void PresetBundle::set_num_filaments(unsigned int n, std::string new_color)
     const size_t old_slot_count = filament_color->values.size();
 
     filament_color->resize(n);
-    // Sync filament multi colour
     filament_multi_color->values.resize(n);
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = old_slot_count; i < n; i++)
         filament_multi_color->values[i] = filament_color->values[i];
-    }
     filament_color_type->resize(n);
     filament_map->values.resize(n, 1);
     filament_nozzle_map->values.resize(n, 0);
@@ -4392,8 +4403,6 @@ void PresetBundle::set_num_filaments(unsigned int n, std::string new_color)
             filament_color_type->values[i]  = "1";  // default color type
         }
     }
-
-    update_multi_material_filament_presets();
 }
 
 void PresetBundle::update_num_filaments(unsigned int to_del_flament_id)
@@ -8902,6 +8911,11 @@ void PresetBundle::update_multi_material_filament_presets(size_t to_delete_filam
         this->filament_presets.resize(min_filaments, this->filament_presets.empty() ? this->filaments.first_visible().name :
                                                                                       this->filament_presets.back());
         num_filaments = this->filament_presets.size();
+        // The added filaments get their colors and maps too: a filament sync on a tool changer with fewer
+        // lanes than tools ends here, and the slicer sizes the flush matrix built below by filament_colour.
+        const std::vector<std::string> &colors = project_config.option<ConfigOptionStrings>("filament_colour")->values;
+        if (!colors.empty() && colors.size() < num_filaments)
+            resize_filament_slots(num_filaments);
     }
     if (to_delete_filament_id == -1)
         to_delete_filament_id = num_filaments;

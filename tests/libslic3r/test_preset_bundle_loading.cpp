@@ -3004,6 +3004,37 @@ TEST_CASE("A tool changer keeps a filament for every tool", "[Preset][Bundle]")
     CHECK(bundle.filament_presets.size() == 4);
 }
 
+// A filament sync on a tool changer with fewer lanes loaded than tools leaves a shorter list, which is
+// then topped up to the tool count. The slicer sizes the flush matrix by filament_colour and refuses to
+// slice when the two disagree, so the filaments added there get their colors and maps as well.
+TEST_CASE("Topping a tool changer's filament list up to its tool count adds their colors", "[Preset][Bundle]")
+{
+    const size_t tools = 4;
+    PresetBundle bundle;
+    select_multi_nozzle_printer(bundle, tools, false);
+    bundle.set_num_filaments(tools, std::string("#FF0000"));
+    // What a sync of three loaded lanes writes before the top-up.
+    const std::vector<std::string> synced = { "#FFF144", "#FFFFFF", "#C12E1F" };
+    bundle.filament_presets.resize(synced.size());
+    bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values       = synced;
+    bundle.project_config.option<ConfigOptionStrings>("filament_multi_colour")->values = synced;
+    bundle.project_config.option<ConfigOptionStrings>("filament_colour_type")->values  = { "0", "0", "0" };
+    bundle.project_config.option<ConfigOptionInts>("filament_map")->values             = { 1, 1, 1 };
+
+    bundle.update_multi_material_filament_presets();
+
+    REQUIRE(bundle.filament_presets.size() == tools);
+    const auto &config = bundle.project_config;
+    CHECK(config.option<ConfigOptionStrings>("filament_colour")->size() == tools);
+    CHECK(config.option<ConfigOptionStrings>("filament_multi_colour")->size() == tools);
+    CHECK(config.option<ConfigOptionStrings>("filament_colour_type")->size() == tools);
+    CHECK(config.option<ConfigOptionInts>("filament_map")->size() == tools);
+    const size_t heads = config.option<ConfigOptionFloats>("flush_multiplier")->size();
+    CHECK(config.option<ConfigOptionFloats>("flush_volumes_matrix")->size() == tools * tools * heads);
+    const std::vector<std::string> &colors = config.option<ConfigOptionStrings>("filament_colour")->values;
+    CHECK(std::vector<std::string>(colors.begin(), colors.begin() + synced.size()) == synced);
+}
+
 // The app config keeps each printer's filament list. The next start (load_selections) and a switch
 // back to the printer with remember_printer_config on (update_selections) restore it from there: a
 // shared-nozzle printer gets back the one filament it was left with, a tool changer still gets one

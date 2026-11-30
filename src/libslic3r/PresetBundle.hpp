@@ -757,6 +757,9 @@ private:
     // nozzles (single_extruder_multi_material, e.g. a Bambu Lab H2D) maps any number of them onto
     // its nozzles, so one is enough, and the user may delete down to it.
     size_t min_filament_count() const;
+    // Orca: Resize the per-filament project arrays (colors, maps, lanes, mixed metadata) to n slots. A new
+    // slot takes the first slot's color, or new_color when it is given. filament_presets is left alone.
+    void resize_filament_slots(size_t n, const std::string &new_color = std::string());
 
     // Move the presets and vendor profiles of `others` into this bundle, in one pass
     // over each collection. A preset whose name this bundle or an earlier one of
