@@ -22,7 +22,7 @@ class WheelTest(unittest.TestCase):
         cls.wheel = build_wheel.build(Path(cls.tmp.name))
         cls.zip = zipfile.ZipFile(cls.wheel)
         cls.names = cls.zip.namelist()
-        cls.dist_info = "orca_afc-%s.dist-info/" % build_wheel.version()
+        cls.dist_info = "afc-%s.dist-info/" % build_wheel.version()
 
     @classmethod
     def tearDownClass(cls):

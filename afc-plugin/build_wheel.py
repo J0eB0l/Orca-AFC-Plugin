@@ -43,7 +43,9 @@ def record_line(name: str, data: bytes) -> str:
 
 def build(out_dir: Path) -> Path:
     ver = version()
-    dist_info = "orca_afc-%s.dist-info" % ver
+    # The folder carries the normalized Name: OrcaSlicer 2.6 installs a wheel with uv, which
+    # refuses one whose .dist-info folder does not start with it.
+    dist_info = "%s-%s.dist-info" % (re.sub(r"[-_.]+", "_", NAME).lower(), ver)
     meta = {
         dist_info + "/METADATA": ("Metadata-Version: 2.1\nName: %s\nVersion: %s\nSummary: %s\nAuthor: %s\n"
                                   "Requires-Python: >=3.10\nImport-Name: orca_afc\n" % (NAME, ver, SUMMARY, AUTHOR)),
