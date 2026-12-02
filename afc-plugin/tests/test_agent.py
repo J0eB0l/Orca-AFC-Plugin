@@ -1056,6 +1056,27 @@ class DeviceTabTest(Case):
         self.agent._gcode.call(lambda: None, 5)
         self.assertEqual(self.fake.scripts, ["AFC_CLEAR_MESSAGE"])
 
+    def test_afcs_message_as_a_notification_in_official_orcaslicer(self):
+        fake_orca.build(self, "2.5.3")
+        self.fake.objects["AFC"]["message"] = {"message": "lane2 failed to load", "type": "error"}
+        self.connect()
+        self.push()
+        self.push(2)
+        shown = [n for n in orca.notifications if n[1].endswith(": lane2 failed to load")]
+        self.assertEqual(len(shown), 1)  # once for each message
+        level, _, link, clicked = shown[0]
+        self.assertEqual((level, link), ("error", "Clear"))
+        self.assertTrue(clicked())
+        self.agent._gcode.call(lambda: None, 5)
+        self.assertEqual(self.fake.scripts, ["AFC_CLEAR_MESSAGE"])
+
+    def test_the_afc_build_shows_afcs_message_itself(self):
+        fake_orca.build(self, "2.5.3+afc1")
+        self.fake.objects["AFC"]["message"] = {"message": "lane2 failed to load", "type": "error"}
+        self.connect()
+        self.push()
+        self.assertFalse([n for n in orca.notifications if "lane2 failed" in n[1]])
+
     LOG = ("09:59:59 99.000 - INFO: AFC ready\n"
            "10:00:05 105.000 [AFC_lane.py:load():120] - ERROR:lane2 failed to load\n"
            "10:00:06 106.000 [AFC.py:check():80] - WARN:  lane3 spool low\n")
@@ -1748,6 +1769,33 @@ class PrintTest(Case):
         # The job thread shows the latest stage when it looks, the start of the print last.
         self.assertEqual(stages[-1][0], afc_agent.STAGE_SENDING)
         self.assertTrue(all(code in range(101) for _, code, _ in stages))
+
+    LOW_SPOOL = PLATE.replace("; CONFIG_BLOCK_START\n", "; filament used [g] = 1500.00, 2.00\n; CONFIG_BLOCK_START\n")
+
+    def test_official_orcaslicer_asks_before_a_print_a_spool_may_not_finish(self):
+        fake_orca.build(self, "2.5.3")
+        orca.answer = "no"
+        self.addCleanup(setattr, orca, "answer", "yes")
+        self.connect()
+        code, _ = self.start(self.print_params(filename=self.project(self.LOW_SPOOL)))
+        self.assertEqual(code, afc_agent.ERR_CANCELED)
+        self.assertEqual((self.fake.uploads, self.fake.started), ({}, []))
+        text, title, buttons, icon = orca.messages[-1]
+        self.assertIn("may run out during this print", text)
+        self.assertIn("the print uses about 1500 g", text)
+        self.assertEqual((text.splitlines()[-1], title, buttons, icon), ("Print anyway?", "AFC", "yes_no", "warning"))
+        orca.answer = "yes"
+        code, _ = self.start(self.print_params(filename=self.project(self.LOW_SPOOL)))
+        self.assertEqual((code, self.fake.started), (0, ["Cube_box_plate_1.gcode"]))
+
+    def test_no_print_checks_in_the_afc_build_or_switched_off(self):
+        fake_orca.build(self, "2.5.3+afc1")
+        self.connect()
+        self.assertEqual(self.start(self.print_params(filename=self.project(self.LOW_SPOOL)))[0], 0)
+        fake_orca.build(self, "2.5.3")
+        fake_orca.afc_settings(self, print_checks=False)
+        self.assertEqual(self.start(self.print_params(filename=self.project(self.LOW_SPOOL)))[0], 0)
+        self.assertEqual(orca.messages, [])
 
     def test_lanes_behind_a_filament_switch_go_to_their_sliced_toolheads(self):
         # Filament 1 prints on T4 (lane5, on extruder1) and was sliced for toolhead 0, filament 2 the other way.

@@ -483,6 +483,8 @@
       '<button class="btn icon ghost" id="close" title="Close">' + icon('close') + '</button></div><div class="sheet-body">' +
       row('suggest_settings', 'Suggest AFC\'s settings', 'Once a session, a notification offers the settings AFC needs, preheating on a toolchanger, and Klipper\'s motion limits, where a printer\'s presets differ. Nothing changes until you click it.') +
       row('filament_ids', 'Match and save filament IDs', 'Each filament sync gives every Spoolman filament with no filament ID the ID of the preset its vendor and name match, and saves it to Spoolman and AFC, so OrcaSlicer picks each spool\'s preset by that ID. Needs Spoolman.') +
+      // The AFC build's print dialog checks the print itself.
+      (prefs && !prefs.afc_build ? row('print_checks', 'Check spools and toolheads before printing', 'When a print may run out of filament, has a wet spool, prints a spool outside its temperatures, needs a toolhead or nozzle the printer lacks, or was sliced with another printer preset, Print asks whether to print anyway.') : '') +
       '</div></div>';
   }
 

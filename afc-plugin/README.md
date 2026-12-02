@@ -17,7 +17,9 @@ you can:
   that offer the settings AFC needs, preheating on a toolchanger and Klipper's
   motion limits, and **Match and save filament IDs** (off by default, see
   [Printer agent](#printer-agent)). Each starts from the AFC build's printer
-  setting of the same name in your printer presets, where you had one.
+  setting of the same name in your printer presets, where you had one. In
+  official OrcaSlicer the sheet also has **Check spools and toolheads before
+  printing** (on by default, see [Printer agent](#printer-agent)).
 
 It talks to Moonraker over HTTP. A lane move that outlasts a web proxy's wait
 (nginx in front of Moonraker gives up after 60 s) keeps running on the printer
@@ -162,7 +164,9 @@ Then:
   for a runout lane that is empty or holds another material or color, and a
   runout lane choice for every lane. Changes there go to the printer at once.
   In the AFC build, AFC's oldest error or warning shows under the print's
-  progress until **Clear** (AFC_CLEAR_MESSAGE) or AFC drops it.
+  progress until **Clear** (AFC_CLEAR_MESSAGE) or AFC drops it. In official
+  OrcaSlicer it shows as a notification, once for each message, whose
+  **Clear** link clears it in AFC.
 - The sync button next to **Filament** in the Prepare sidebar puts each loaded
   lane in the slot of its T number (slot 1 is T0) with its spool's own preset,
   named like the spool ("Polymaker PolyLite PLA"; "AFC PLA 210C bed 60C" for a
@@ -361,7 +365,16 @@ Then:
   build the dialog warns when a spool (with its runout lanes) has less filament left than the print uses, when the
   file prints with more toolheads than Klipper's config has, and when a
   toolhead's `nozzle_diameter` differs from the preset's; **Check spools before
-  printing** and **Check toolheads before printing** turn these off. In the AFC build of OrcaSlicer the dialog also has
+  printing** and **Check toolheads before printing** turn these off. Official
+  OrcaSlicer's dialog has none of these checks, so there the agent makes them
+  when it gets the print, together with a wet spool in a unit more humid than
+  its material prints well at, a spool printed more than 15 °C off its own
+  temperature (and outside its preset's range), a carbon or glass filled
+  filament on a nozzle Printer Parts calls brass or stainless, and a plate
+  sliced with another printer preset than the printer's own. When any of them
+  warns it asks **Print anyway?**; **No** cancels the print before anything is
+  uploaded. **Check spools and toolheads before printing** on the AFC tab's
+  **Settings** turns this off. In the AFC build of OrcaSlicer the dialog also has
   **Upload**, which does the same without starting the print. **Send** in the menu
   next to **Print plate** uploads the file as sliced, with no tray choice.
 - With **AMS filament backup** on (the Device tab's AMS settings, or **Back up
@@ -416,6 +429,8 @@ open `orca_afc/web/index.html?mock=1`; `afc-mock.js` answers with made-up lanes.
 | `orca_afc/agent.py` | The AFC printer agent: connecting, status pushes, requests and prints |
 | `orca_afc/trays.py` | AFC's lanes as OrcaSlicer's AMS trays, and the print dialog's tray choice |
 | `orca_afc/presets.py` | Which filament preset fits each lane's spool |
+| `orca_afc/printcheck.py` | Official OrcaSlicer's checks of a print before it starts |
+| `orca_afc/settings.py` | The plugin's own switches, and which OrcaSlicer build runs it |
 | `orca_afc/opc.py` | Reads the filament ids out of OrcaSlicer's packed vendor profiles (`system/<vendor>.opc`) |
 | `orca_afc/connection.py` | Which Moonraker to talk to: the printer's settings or the plugin config |
 | `orca_afc/worker.py` | The plugin's own threads, where all printer traffic runs |

@@ -6,11 +6,17 @@ Settings sheet:
 - filament_ids: "Match and save filament IDs": work out a filament id for each
   Spoolman filament from its vendor and name and save it to Spoolman and AFC
   (presets.py). Off by default.
+- print_checks: "Check spools and toolheads before printing": in official
+  OrcaSlicer, ask "Print anyway?" when a print sent to an AFC printer may run
+  out of filament or not suit its spools or toolheads (printcheck.py). On by
+  default. The AFC build's print dialog has its own checks.
 
-They apply to every AFC printer. A switch never saved starts from the AFC
-build's printer settings of the same name (afc_settings_check,
+They apply to every AFC printer. The first two, never saved, start from the
+AFC build's printer settings of the same name (afc_settings_check,
 afc_filament_ids) in the user's printer presets, so a printer set up there
 keeps its choice.
+
+afc_build() says which build of OrcaSlicer runs the plugin.
 """
 
 from __future__ import annotations
@@ -18,20 +24,43 @@ from __future__ import annotations
 import json
 import threading
 
+import orca
+
 from . import permissions
 
-DEFAULTS = {"suggest_settings": True, "filament_ids": False}
+DEFAULTS = {"suggest_settings": True, "filament_ids": False, "print_checks": True}
 PRINTER_SETTING = {"suggest_settings": "afc_settings_check", "filament_ids": "afc_filament_ids"}
 
 _lock = threading.Lock()
 _capability = None   # the AFC tab's capability, which keeps the config
 _started = {}        # a switch never saved -> what the printer presets start it at
+_afc_build = None   # afc_build(), once read
 
 
 def attach(capability) -> None:
     global _capability
     with _lock:
         _capability = capability
+
+
+def afc_build() -> bool:
+    """Whether the plugin runs in the AFC build of OrcaSlicer (its version
+    "2.5.3+afc1"), whose own code shows AFC's message on the Device tab,
+    checks a print's spools and toolheads in the print dialog, and has the
+    Storage, Assistant and Update pages: the plugin adds its own only in
+    official OrcaSlicer. Read on the UI thread the first time, then kept;
+    True until it could be read."""
+    global _afc_build
+    with _lock:
+        if _afc_build is not None:
+            return _afc_build
+    try:
+        found = "+afc" in str(orca.host.app_info().get("version") or "")
+    except Exception:  # off the UI thread, starting up or closing: asked again next time
+        return True
+    with _lock:
+        _afc_build = found
+    return found
 
 
 def _on(value) -> bool:
@@ -66,7 +95,7 @@ def get(key: str) -> bool:
     with _lock:
         if key not in _started:
             try:
-                _started[key] = from_printers(key)
+                _started[key] = from_printers(key) if key in PRINTER_SETTING else DEFAULTS[key]
             except Exception:
                 _started[key] = DEFAULTS[key]
         value, capability = _started[key], _capability

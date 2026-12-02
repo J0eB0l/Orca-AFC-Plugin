@@ -23,6 +23,22 @@ class PythonPluginBase:
         return True
 
 
+def build(test, version: str) -> None:
+    """Runs the rest of `test` in the OrcaSlicer build of `version`, with no
+    messages or notifications yet."""
+    from orca_afc import settings
+    orca.version, settings._afc_build = version, None
+    orca.messages.clear()
+    orca.notifications.clear()
+
+    def back():
+        orca.version, settings._afc_build = "2.5.0", None
+        orca.messages.clear()
+        orca.notifications.clear()
+
+    test.addCleanup(back)
+
+
 def afc_settings(test, **values):
     """Holds the AFC plugin's switches (settings.py) as the AFC tab's config
     does, for the rest of `test`."""
@@ -251,15 +267,21 @@ orca.multi_device = False  # Preferences' Multi-device management, as host.app_i
 
 
 orca.notifications = []  # (level, text, hyper_text, on_click) host.ui.push_notification() got
+orca.version = "2.5.0"   # the version host.app_info() gives: official OrcaSlicer, "2.5.3+afc1" for the AFC build
+orca.messages = []       # (text, title, buttons, icon) host.ui.message() got
+orca.answer = "yes"      # what host.ui.message() answers
 orca.commits = []        # (category, preset name, {key: value}) of committed preset transactions
 
 orca.host = types.SimpleNamespace(
     preset_bundle=_preset_bundle, selected_printer=lambda: orca.selected,
-    app_info=lambda: {"version": "2.5.0", "multi_device": orca.multi_device},
+    app_info=lambda: {"version": orca.version, "multi_device": orca.multi_device},
     ui=types.SimpleNamespace(
-        NotificationLevel=types.SimpleNamespace(ImportantNotificationLevel="important"),
+        NotificationLevel=types.SimpleNamespace(ImportantNotificationLevel="important", WarningNotificationLevel="warning",
+                                                ErrorNotificationLevel="error"),
         push_notification=lambda level, text, hyper_text="", on_click=None:
-            orca.notifications.append((level, text, hyper_text, on_click))),
+            orca.notifications.append((level, text, hyper_text, on_click)),
+        message=lambda text, title="OrcaSlicer", buttons="ok", icon="info":
+            orca.messages.append((text, title, buttons, icon)) or orca.answer),
     preset=types.SimpleNamespace(printer=PresetEditor("printer"), process=PresetEditor("process")))
 
 

@@ -84,7 +84,7 @@
   const handlers = [];
 
   // The plugin's switches (settings.py).
-  const prefs = { suggest_settings: true, filament_ids: true };
+  const prefs = { suggest_settings: true, filament_ids: true, print_checks: true, afc_build: false };
 
   // Spoolman filaments and the OrcaSlicer ids they have or would get.
   const fidRows = [

@@ -73,6 +73,7 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
         except RuntimeError as error:  # OrcaSlicer is starting up or closing
             url, api_key, hint = "", "", str(error)
         client = Moonraker(url, api_key) if url else None
+        settings.afc_build()  # read here, on the UI thread, for the worker
         candidates, saving = [], False
         if message.get("cmd") in FILAMENT_ID_COMMANDS:
             try:
@@ -107,10 +108,11 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
             # `saving`: "Match and save filament IDs" is on, so a sync writes the missing ids.
             return {"rows": rows, "saving": saving}
         if cmd == "get_settings":
-            return settings.current()
+            # afc_build: the Settings sheet shows the switches that apply in this build.
+            return dict(settings.current(), afc_build=settings.afc_build())
         if cmd == "set_settings":
             try:
-                return settings.save(params)
+                return dict(settings.save(params), afc_build=settings.afc_build())
             except RuntimeError as error:
                 raise AFCError(str(error))
         if cmd == "get_state":

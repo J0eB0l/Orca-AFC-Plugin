@@ -38,8 +38,9 @@ from dataclasses import dataclass, field, replace
 
 import orca
 
-from . import (afclog, bambu_ids, controls, devices, gcode, installer, keepouts, layout, offers, presets, prompt,
+from . import (afclog, bambu_ids, controls, devices, gcode, installer, keepouts, layout, offers, presets, printcheck, prompt,
                protocol, runout, stage, swaptimes, trays, units, upstream)
+from . import settings as prefs  # prepare() and others name a FileSettings `settings`
 from .manager import LANE_MOVE_TIMEOUT, AFCManager
 from .moonraker import GatewayTimeout, Moonraker, MoonrakerError, PrinterUnreachable, base_url, opens_without_key
 from .protocol import AFCError
@@ -217,6 +218,21 @@ def printer_presets(bundle) -> list:
         out.append(Watched(dev_id, printer_url(host, port, host.lower().startswith("https://")),
                            _first(preset.config_value("printhost_apikey")) or NO_ACCESS_CODE,
                            str(preset.name or ""), model, model_file))
+    return out
+
+
+def presets_for(bundle, dev_id: str) -> list:
+    """The names of the visible printer presets whose print host is the
+    printer `dev_id`, as OrcaSlicer orders them. UI thread."""
+    out = []
+    printers = bundle.printers if bundle is not None else None
+    for index in range(printers.size() if printers is not None else 0):
+        preset = printers.preset(index)
+        if preset is None or preset.is_default or not preset.is_visible:
+            continue
+        host = _first(preset.config_value("print_host"))
+        if host and dev_id_from_address(host, _first(preset.config_value("printhost_port"))) == dev_id:
+            out.append(str(preset.name or ""))
     return out
 
 
@@ -878,6 +894,7 @@ class _Printer:
     device_items: object = None                       # the displays' items in Moonraker's database, last read
     displays_seen: dict = field(default_factory=dict) # devices.displays()' record of each display
     devices_due: float = 0.0                          # when to read them again
+    message_shown: tuple = ("", "")                   # AFC's message (text, type) _message() last showed
     device_jobs: dict = field(default_factory=dict)   # row id -> the update the agent runs on it, under the lock
     installer: object = field(default_factory=installer.Watch)  # the installer window's session (installer.py)
 
@@ -1021,6 +1038,20 @@ else:
 
             queue(safe)
 
+        def _from_main(self, job, default=None, timeout: float = 5.0):
+            """job() run on OrcaSlicer's UI thread and waited for here, off it;
+            `default` when the UI thread does not run it in time."""
+            done, out = threading.Event(), {}
+
+            def run():
+                try:
+                    out["value"] = job()
+                finally:
+                    done.set()
+
+            self._on_main(run)
+            return out.get("value", default) if done.wait(timeout) else default
+
         def _send(self, printer: _Printer, payload: dict) -> None:
             fn = self._fn("local_message") or self._fn("message")
             if fn is not None and self._live(printer):
@@ -1065,6 +1096,7 @@ else:
                 self._watched.pop(printer.dev_id, None)
             if bundle is not None:
                 self._read_presets(bundle)
+            prefs.afc_build()  # read here, on the UI thread, for the workers
             if not self._bambu_map:
                 try:
                     resources = str(orca.host.app_info().get("resources_dir") or "")
@@ -1245,6 +1277,7 @@ else:
             self._nozzles(printer)
             self._prompt(printer)
             if snapshot is not None:
+                self._message(printer, snapshot)
                 self._afc_log(printer)
                 self._upstream()
                 self._shelf(printer, snapshot)
@@ -1260,6 +1293,32 @@ else:
                                   printer.devices)
             release_tray(message["print"], printer, time.monotonic())
             self._send(printer, message)
+
+        def _message(self, printer: _Printer, snapshot) -> None:
+            """AFC's error or warning as a notification with a Clear link that
+            clears it in AFC, once for each message, in official OrcaSlicer:
+            the AFC build shows it under the print progress on the Device tab
+            (push_status()' agent_message)."""
+            shown = (snapshot.message, snapshot.message_type) if snapshot.message else ("", "")
+            if shown == printer.message_shown or prefs.afc_build():
+                return
+            printer.message_shown = shown
+            if not snapshot.message:
+                return
+            text = "AFC on %s: %s" % (printer.name or printer.dev_id, snapshot.message)
+            error = snapshot.message_type == "error"
+
+            def clear():
+                if self._live(printer):
+                    self._run(printer, "AFC_CLEAR_MESSAGE", push=True)
+                return True
+
+            def show():
+                ui = orca.host.ui
+                level = ui.NotificationLevel.ErrorNotificationLevel if error else ui.NotificationLevel.WarningNotificationLevel
+                ui.push_notification(level, text, "Clear", clear)
+
+            self._on_main(show)
 
         def _probing(self, printer: _Printer, status: dict) -> bool:
             """Whether the printer probed its bed since the last push, from the
@@ -2176,6 +2235,37 @@ else:
 
             self._work(printer).submit(run)
 
+        def _print_anyway(self, printer: _Printer, snapshot, text: str) -> bool:
+            """In official OrcaSlicer, with "Check spools and toolheads before
+            printing" on: whether to go on with a print printcheck.py warns
+            about, asked of the user. The AFC build's print dialog checks the
+            print itself."""
+            def read():
+                if prefs.afc_build() or not prefs.get("print_checks"):
+                    return None
+                try:
+                    return presets_for(orca.host.preset_bundle(), printer.dev_id)
+                except Exception:  # starting up or closing: the other checks still run
+                    return []
+
+            names = self._from_main(read)
+            if names is None:
+                return True
+            with self._lock:
+                candidates = self._candidates
+            work_out = self._works_out_ids(printer)
+            known = bool(printer.nozzles) or (snapshot is not None and snapshot.present)
+            parts = toolhead_parts(printer.nozzles, printer.saved_nozzles, printer.extruders) if known else []
+            problems = printcheck.warnings(text, snapshot, parts, names,
+                                           lambda lane: presets.temp_range(lane, candidates, self._ids, work_out))
+            if not problems:
+                return True
+            try:
+                answer = orca.host.ui.message("\n\n".join(problems + ["Print anyway?"]), "AFC", "yes_no", "warning")
+            except Exception:  # closing
+                return False
+            return answer == "yes"
+
         def _backups(self, printer: _Printer, snapshot, text: str, start: bool) -> None:
             """AMS filament backup for a print sent to the printer: matching
             spools linked for the lanes its file prints with. An upload while a
@@ -2421,6 +2511,8 @@ else:
             text = prepare(original, job, snapshot, printer.by_unit, printer.timelapse, printer.wide)
             name = job.stored or upload_name(job.project, job.plate)
             if canceled.is_set():
+                return ERR_CANCELED
+            if job.start and not job.stored and not job.auto_lanes and not self._print_anyway(printer, snapshot, text):
                 return ERR_CANCELED
             # A stored file is written again only when this print changes it, and never under a running print.
             if job.stored and text != original and printer.client.print_state() in ("printing", "paused"):

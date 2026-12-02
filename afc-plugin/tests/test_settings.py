@@ -39,16 +39,25 @@ class SettingsTest(unittest.TestCase):
 
     def test_saved_switches_win(self):
         capability = fake_orca.afc_settings(self, filament_ids=True)
-        self.assertEqual(settings.current(), {"suggest_settings": True, "filament_ids": True})
-        self.assertEqual(settings.save({"suggest_settings": False, "unknown": True}),
-                         {"suggest_settings": False, "filament_ids": True})
-        self.assertEqual(json.loads(capability.get_config()), {"suggest_settings": False, "filament_ids": True})
+        self.assertEqual(settings.current(), {"suggest_settings": True, "filament_ids": True, "print_checks": True})
+        self.assertEqual(settings.save({"suggest_settings": False, "print_checks": False, "unknown": True}),
+                         {"suggest_settings": False, "filament_ids": True, "print_checks": False})
+        self.assertEqual(json.loads(capability.get_config()),
+                         {"suggest_settings": False, "filament_ids": True, "print_checks": False})
 
     def test_save_keeps_the_tabs_other_config(self):
         capability = fake_orca.afc_settings(self, printer_url="http://x")
         settings.save({"filament_ids": True})
         self.assertEqual(json.loads(capability.get_config()),
-                         {"printer_url": "http://x", "suggest_settings": True, "filament_ids": True})
+                         {"printer_url": "http://x", "suggest_settings": True, "filament_ids": True, "print_checks": True})
+
+    def test_afc_build(self):
+        fake_orca.build(self, "2.5.3+afc1")
+        self.assertTrue(settings.afc_build())
+        fake_orca.build(self, "2.5.3")
+        self.assertFalse(settings.afc_build())
+        fake_orca.orca.version = "2.5.3+afc1"  # read once, then kept
+        self.assertFalse(settings.afc_build())
 
     def test_save_without_the_tab(self):
         settings.attach(None)

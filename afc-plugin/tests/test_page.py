@@ -82,7 +82,8 @@ class AFCPageTest(unittest.TestCase):
         self.assertTrue(self.page.get_icon().endswith("afc.svg"))
         self.assertIn("<style>", self.page.get_ui())
         self.assertEqual(self.page.get_default_config(),
-                         {"printer_url": "", "api_key": "", "suggest_settings": True, "filament_ids": False})
+                         {"printer_url": "", "api_key": "", "suggest_settings": True, "filament_ids": False,
+                          "print_checks": True})
 
     def test_get_state(self):
         answer = self.ask("get_state", afc_id=7)
@@ -99,15 +100,20 @@ class AFCPageTest(unittest.TestCase):
 
     def test_filament_id_plan_says_ids_are_saved_with_the_switch_on(self):
         self.assertEqual(self.ask("set_settings", {"filament_ids": True})["data"],
-                         {"suggest_settings": True, "filament_ids": True})
+                         {"suggest_settings": True, "filament_ids": True, "print_checks": True, "afc_build": False})
         self.fake.filaments = []
         self.assertTrue(self.ask("filament_id_plan")["data"]["saving"])
 
     def test_settings_live_in_the_tab_config(self):
-        self.assertEqual(self.ask("get_settings")["data"], {"suggest_settings": True, "filament_ids": False})
+        on = {"suggest_settings": True, "filament_ids": False, "print_checks": True}
+        self.assertEqual(self.ask("get_settings")["data"], dict(on, afc_build=False))
         self.ask("set_settings", {"suggest_settings": False, "other": 1})
-        self.assertEqual(json.loads(self.page.get_config()), {"suggest_settings": False, "filament_ids": False})
-        self.assertEqual(self.ask("get_settings")["data"], {"suggest_settings": False, "filament_ids": False})
+        self.assertEqual(json.loads(self.page.get_config()), dict(on, suggest_settings=False))
+        self.assertEqual(self.ask("get_settings")["data"], dict(on, suggest_settings=False, afc_build=False))
+
+    def test_settings_say_the_afc_build(self):
+        fake_orca.build(self, "2.5.3+afc1")
+        self.assertTrue(self.ask("get_settings")["data"]["afc_build"])
 
     def test_lane_action(self):
         self.ask("get_state")

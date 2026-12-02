@@ -62,6 +62,7 @@ class Candidate:
     base_system: bool = False  # whether that preset is a system preset
     visible: bool = True  # ticked in the filament list; a hidden one is picked only by its filament id
     synced: bool = False  # a user preset the filament sync made for a spool, which each sync refreshes
+    temps: tuple = (0, 0)  # nozzle_temperature_range_low and _high, C
 
 
 def _first(value) -> str:
@@ -141,8 +142,24 @@ def collect(bundle) -> list:
             base_system=bool(base.is_system),
             visible=bool(preset.is_visible),
             synced=not preset.is_system and _first(preset.config_value("filament_notes")).startswith(SPOOL_PRESET_NOTE),
+            temps=(_int(preset.config_value("nozzle_temperature_range_low")),
+                   _int(preset.config_value("nozzle_temperature_range_high"))),
         ))
     return out
+
+
+def _int(value) -> int:
+    try:
+        return int(float(_first(value).split(",")[0]))
+    except ValueError:
+        return 0
+
+
+def temp_range(lane: Lane, candidates: list, ids: FilamentIds | None = None, work_out: bool = True) -> tuple:
+    """The nozzle temperatures the preset that fits the lane's spool best
+    (best()) recommends, (0, 0) when none does."""
+    name = best(lane, candidates, ids, work_out)
+    return next((candidate.temps for candidate in candidates if candidate.name == name), (0, 0))
 
 
 def name_words(name: str) -> list:
