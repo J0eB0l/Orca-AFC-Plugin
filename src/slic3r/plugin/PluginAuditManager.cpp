@@ -1835,20 +1835,6 @@ int decide_audited_event(PluginAuditManager&             mgr,
     if (mgr.releasing_frames())
         return report_denied(mgr, event_name, {false, "audit permission required"});
 
-    // Orca AFC: a request is asked for and saved as its scheme://host, the host-wide grant
-    // request_permissions(network=...) records, so a plugin that talks to a printer asks once per
-    // printer rather than once per endpoint. Saved full-URL grants were matched above as before.
-    if (category == AuditEventCategory::Http && !by_event) {
-        std::vector<std::string> hosts;
-        for (const std::string& key : unresolved) {
-            const std::string host  = PluginAuditManager::normalize_network_url(key);
-            const std::string grant = host.empty() ? key : host;
-            if (std::find(hosts.begin(), hosts.end(), grant) == hosts.end())
-                hosts.push_back(grant);
-        }
-        unresolved = std::move(hosts);
-    }
-
     if (!request_permission(category, plugin_key, plugin_name, event_name, by_event, unresolved))
         return report_denied(mgr, event_name, {false, "audit permission required"});
 
@@ -2244,12 +2230,6 @@ void PluginAuditManager::install_hook()
     // it is granted read-only. The bundled cert itself stays unreachable regardless, via the
     // "cert" denied-path keyword seeded below.
     add_global_allowed_root(resources_dir(), /*allow_write=*/false);
-
-    // Orca AFC: the project a print sends is written to the model folder under temporary_dir(),
-    // a new folder per run, and a printer agent plugin reads it from its own worker thread, outside
-    // any scoped root. Read-only, so the agent does not ask for every print.
-    if (!temporary_dir().empty())
-        add_global_allowed_root(boost::filesystem::path(temporary_dir()) / "orcaslicer_model", /*allow_write=*/false);
 
     // The user's app config and cloud credentials live directly inside data_dir(), and plugin
     // install state lives beneath it, so the root just granted would otherwise expose them to

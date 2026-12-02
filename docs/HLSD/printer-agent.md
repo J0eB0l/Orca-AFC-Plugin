@@ -145,19 +145,15 @@ printer settings' AFC group (Multimaterial page, shown with the AFC box ticked):
 | `ams.ht_ams_bit`, `ams.ht_tray_bit` | Where an AMS HT's bit sits in `ams_exist_bits` and in the tray bits, Bambu's 4 and 16 when absent. The tray bits are read as 64 bits, so an agent can report more units and trays than Bambu's 32-bit layout holds and move the AMS HT bits past them. A printer agent's `pushall` request carries `tray_tool` and `tray_bits64`, so the agent knows the build reads its trays this way. | none |
 
 The spool check compares each filament's weight in the sliced plate with what its tray's spool, and its
-refill group, has left. With `afc_settings_check`, a preset whose settings differ from what AFC needs
-(no ramming or cooling moves, no retraction on a material change, the first tool passed to
-`PRINT_START`) is offered those settings once a session in a notification, and a toolchanger without
-ooze prevention is offered preheating. Neither changes a setting without a click, so a printer whose
-macros handle these keeps its own. The `afc_*` options are written into the G-code config block only
-when `afc_enabled` is ticked.
+refill group, has left. The `afc_*` options are written into the G-code config block only when
+`afc_enabled` is ticked.
 
 A lane's filament id reaches OrcaSlicer from AFC as the tray's `tray_info_idx`, and picks the preset that
 carries it. AFC reads it from the Spoolman filament's `orca_filament_id` field, or keeps the one
-`SET_FILAMENT_INFO FILAMENT_ID=` set. With `afc_filament_ids` (off by default) the AFC plugin also works
-out an id for a spool without one from its vendor and filament name, saves it in that Spoolman field, and
-sends the preset picked in the tray popup to AFC as the lane's id. Off, an id AFC already holds still
-picks its preset, and the plugin saves nothing.
+`SET_FILAMENT_INFO FILAMENT_ID=` set. With Match and save filament IDs on in the AFC plugin's settings
+(off by default) the plugin also works out an id for a spool without one from its vendor and filament
+name, saves it in that Spoolman field, and sends the preset picked in the tray popup to AFC as the lane's
+id. Off, an id AFC already holds still picks its preset, and the plugin saves nothing.
 
 The Storage page keeps one implementation for both kinds of printer: `PrinterFileSystem` speaks a Bambu
 printer's file protocol, and for a Moonraker printer `MoonrakerFileTunnel` answers that protocol from
