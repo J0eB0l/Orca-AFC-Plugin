@@ -33,6 +33,10 @@ class FakeMoonraker:
     stored    G-code files in the gcodes root by path, served as their bytes
     started   files /printer/print/start was asked to print
     timelapse moonraker-timelapse's settings, or None for a 404 (no component)
+    listed    the gcodes and timelapse roots' file lists ({"path", "modified", "size"}) by root, which
+              DELETE /server/files/<root>/<path> takes from; a root not here can't be listed
+    served    timelapse root files by ("timelapse", path), served as their bytes (a video's preview)
+    oneshot   the /access/oneshot_token token, "" for a 404 (an old Moonraker)
     offline   True to answer everything 503, as Moonraker does while Klipper restarts
     gcode_store  /server/gcode_store entries ({"message", "time", "type"}), oldest first
     passwords the passwords POSTed to AFC_installer's endpoint, which answers
@@ -67,6 +71,9 @@ class FakeMoonraker:
         self.stored = {}
         self.started = []
         self.timelapse = None
+        self.listed = {}
+        self.served = {}
+        self.oneshot = ""
         self.offline = False
         self.gcode_store = []
         self.passwords = []
@@ -135,6 +142,24 @@ class FakeMoonraker:
                 return 404, {"error": {"code": 404, "message": "Not Found"}}
             return 200, {"result": [{"path": name, "size": len(text), "modified": 1.0, "permissions": "r"}
                                     for name, text in self.logs.items()]}
+        if method == "GET" and path == "/server/files/list" and query.get("root", "gcodes") != "logs":
+            root = query.get("root", "gcodes")
+            if root not in self.listed:
+                return 400, {"error": {"code": 400, "message": "Failed to build file list, invalid path: %s: None" % root}}
+            return 200, {"result": list(self.listed[root])}
+        if method == "DELETE" and path.startswith("/server/files/"):
+            root, _, name = path[len("/server/files/"):].partition("/")
+            name = urllib.parse.unquote(name)
+            items = self.listed.get(root, [])
+            if not any(item["path"] == name for item in items):
+                return 400, {"error": {"code": 400, "message": "Invalid file path: %s/%s" % (root, name)}}
+            self.listed[root] = [item for item in items if item["path"] != name]
+            return 200, {"result": {"item": {"path": name, "root": root}, "action": "delete_file"}}
+        if method == "GET" and path == "/access/oneshot_token":
+            return (200, {"result": self.oneshot}) if self.oneshot else (404, {"error": {"code": 404, "message": "Not Found"}})
+        if method == "GET" and path.startswith("/server/files/timelapse/"):
+            raw = self.served.get(("timelapse", urllib.parse.unquote(path[len("/server/files/timelapse/"):])))
+            return (200, raw) if raw is not None else (404, {"error": {"code": 404, "message": "No file"}})
         if method == "GET" and path.startswith("/server/files/logs/"):
             text = self.logs.get(urllib.parse.unquote(path[len("/server/files/logs/"):]))
             if text is None:
@@ -274,6 +299,9 @@ def _handler(fake):
 
         def do_POST(self):
             self._serve("POST")
+
+        def do_DELETE(self):
+            self._serve("DELETE")
 
         def log_message(self, *args):
             pass

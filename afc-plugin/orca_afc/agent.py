@@ -38,8 +38,8 @@ from dataclasses import dataclass, field, replace
 
 import orca
 
-from . import (afclog, bambu_ids, controls, devices, gcode, installer, keepouts, layout, offers, presets, printcheck, prompt,
-               protocol, runout, stage, swaptimes, trays, units, upstream)
+from . import (afclog, bambu_ids, board, controls, devices, gcode, installer, keepouts, layout, offers, presets, printcheck,
+               prompt, protocol, runout, stage, swaptimes, trays, units, upstream)
 from . import settings as prefs  # prepare() and others name a FileSettings `settings`
 from .manager import LANE_MOVE_TIMEOUT, AFCManager
 from .moonraker import GatewayTimeout, Moonraker, MoonrakerError, PrinterUnreachable, base_url, opens_without_key
@@ -58,6 +58,9 @@ LOG_EVERY = 10.0     # seconds between reads of AFC.log for the Assistant page
 SHELF_EVERY = 60.0   # seconds between reads of Spoolman's filaments for their own presets
 CLEAR_MAX = 50       # AFC_CLEAR_MESSAGE sent at most per Clear
 DB_NAMESPACE = protocol.DB_NAMESPACE  # the agent's own items in Moonraker's database
+# What a push gives the AFC build's Assistant and Update pages, which the AFC tab shows in official OrcaSlicer (board.py).
+PAGE_FIELDS = ("agent_log", "afc_version", "afc_devices", "afc_installer")
+PAGE_COMMANDS = ("clear_agent_log", "afc_device_update", "afc_installer")  # ... and their commands
 STATS_EVERY = 30.0    # seconds between reads of AFC's change times (swaptimes.py)
 NOZZLES_EVERY = 600.0  # seconds between reads of the toolheads' nozzle sizes in Klipper's config
 NOZZLES_KEY = "nozzles"  # the nozzles set in Printer Parts, in the agent's database items
@@ -165,6 +168,21 @@ def printer_url(host: str, port: str, https: bool = False) -> str:
     if "://" not in host:
         host = ("https://" if https else "http://") + host
     return base_url(host + (":" + port if port and not re.search(r":\d+$", host) else ""))
+
+
+def same_address(a: str, b: str) -> bool:
+    """Whether two Moonraker addresses name the same Moonraker: the AFC tab's,
+    from the printer preset, and the one the agent connected to, which
+    OrcaSlicer gives as a host and a port (http://u1.local, http://u1.local:80)."""
+    def parts(url):
+        split = urllib.parse.urlsplit(url or "")
+        try:
+            port = split.port or {"http": 80, "https": 443}.get(split.scheme)
+        except ValueError:
+            port = None
+        return split.scheme, (split.hostname or "").lower(), port, split.path.rstrip("/")
+
+    return bool(a and b) and parts(a) == parts(b)
 
 
 def is_afc_preset(preset) -> bool:
@@ -897,6 +915,8 @@ class _Printer:
     message_shown: tuple = ("", "")                   # AFC's message (text, type) _message() last showed
     device_jobs: dict = field(default_factory=dict)   # row id -> the update the agent runs on it, under the lock
     installer: object = field(default_factory=installer.Watch)  # the installer window's session (installer.py)
+    pages: dict = field(default_factory=dict)         # the PAGE_FIELDS of its last push, for the AFC tab
+    window: dict = field(default_factory=dict)        # the installer window's last message, for the AFC tab
 
 
 def spool_key(lane) -> tuple:
@@ -962,6 +982,7 @@ else:
             self._asked_due = 0.0     # when the Update page opening may have GitHub read again
             # The installer window's reads and answers, every installer.EVERY s, from the first window on.
             self._installer = Worker("AFC printer agent installer", tick=self._installer_tick, every=installer.EVERY)
+            board.attach(self)
 
         def get_name(self):
             return "AFC printer agent"
@@ -976,6 +997,7 @@ else:
                 "Klipper with AFC through Moonraker: AFC's lanes as trays, and prints on the lanes the print dialog picks")
 
         def on_unload(self):
+            board.detach(self)
             with self._lock:
                 self._printer, self._watched = None, {}
             self._worker.stop()
@@ -1292,6 +1314,7 @@ else:
                                   printer.shelf if snapshot is not None and snapshot.spoolman else None,
                                   printer.devices)
             release_tray(message["print"], printer, time.monotonic())
+            printer.pages = {key: message["print"][key] for key in PAGE_FIELDS if key in message["print"]}
             self._send(printer, message)
 
         def _message(self, printer: _Printer, snapshot) -> None:
@@ -1752,6 +1775,7 @@ else:
             path = installer.log_path(self._log_path(printer))
             message = printer.installer.update(status, lambda offset: printer.client.log_from(path, offset), now)
             if message is not None:
+                printer.window = message
                 self._send(printer, {"print": {"command": "afc_installer", "installer": message}})
 
         def _swap_times(self, printer: _Printer) -> None:
@@ -2451,6 +2475,33 @@ else:
 
         def start_print(self, params, update_fn, cancel_fn, wait_fn):
             return self._print(PrintJob.from_params(params), update_fn, cancel_fn)
+
+        # -------------------------------------------------------- the AFC tab's Log and Updates (board.py)
+
+        def _serving(self, url: str):
+            """The connected printer at Moonraker address `url`, the selected one
+            before a watched one; None when the agent serves none there."""
+            for printer in self._printers():
+                if printer.connected and same_address(printer.client.url, url):
+                    return printer
+            return None
+
+        def page_view(self, url: str):
+            """What the AFC build's Assistant and Update pages show of the
+            printer at `url` (PAGE_FIELDS of its last push) and its installer
+            window, for the AFC tab; None when the agent does not serve it."""
+            printer = self._serving(url)
+            if printer is None:
+                return None
+            return dict(printer.pages, window=printer.window)
+
+        def page_command(self, url: str, job: dict) -> int:
+            """One of those pages' commands from the AFC tab, as OrcaSlicer
+            sends it: clear_agent_log, afc_device_update or afc_installer."""
+            printer = self._serving(url)
+            if printer is None or job.get("command") not in PAGE_COMMANDS:
+                return FAILED
+            return self._print_command(printer, job)
 
         def start_sdcard_print(self, params, update_fn, cancel_fn):
             # Print on the Device tab's Storage page: a file already on the printer, on the dialog's trays.

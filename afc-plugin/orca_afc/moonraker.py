@@ -166,7 +166,15 @@ class Moonraker:
 
     def download(self, path: str, timeout: float = 120.0) -> bytes:
         """A G-code file in Moonraker's gcodes root, `path` relative to it."""
-        return self._fetch("GET", "/server/files/gcodes/" + urllib.parse.quote(path), timeout=timeout)
+        return self.file_bytes("gcodes", path, timeout=timeout)
+
+    def file_bytes(self, root: str, path: str, timeout: float = 30.0) -> bytes:
+        """A file in one of Moonraker's roots, `path` relative to it."""
+        return self._fetch("GET", "/server/files/%s/%s" % (root, urllib.parse.quote(path)), timeout=timeout)
+
+    def delete_file(self, root: str, path: str):
+        """Delete a file in one of Moonraker's roots (the AFC tab's Files sheet)."""
+        return self._request("DELETE", "/server/files/%s/%s" % (root, urllib.parse.quote(path)))
 
     def upload(self, name: str, data: bytes, progress=None, timeout: float = 120.0, folder: str = "",
                root: str = "gcodes"):

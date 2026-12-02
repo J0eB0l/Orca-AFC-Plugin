@@ -323,6 +323,7 @@
   // A redraw replaces the scrolling boxes, which would send them back to the top
   // every time the panel polls, so each one keeps its place.
   function render() {
+    const focused = document.activeElement && document.activeElement.id === 'win-text';
     const scrolled = [];
     for (const el of $app.querySelectorAll('[id]'))
       if (el.scrollTop || el.scrollLeft) scrolled.push([el.id, el.scrollTop, el.scrollLeft]);
@@ -332,6 +333,8 @@
       const el = document.getElementById(id);
       if (el) { el.scrollTop = top; el.scrollLeft = left; }
     }
+    const answer = focused && document.getElementById('win-text');
+    if (answer) { answer.focus(); answer.setSelectionRange(answer.value.length, answer.value.length); }
   }
 
   function renderError(message) {
@@ -366,15 +369,17 @@
     const fidBtn = afc.spoolman ? '<button class="btn' + (fidOpen ? ' on' : '') + '" id="fid" title="The OrcaSlicer filament ID each Spoolman filament has, or would get">' +
       'Filament IDs</button>' : '';
     const setBtn = '<button class="btn' + (setOpen ? ' on' : '') + '" id="settings" title="The AFC plugin\'s switches, for every AFC printer">Settings</button>';
-    let html = bar('AFC ' + esc(afc.version || '') + (afc.spoolman ? ' · Spoolman' : ''), stats + fidBtn + runoutBtn + setBtn);
+    let html = bar('AFC ' + esc(afc.version || '') + (afc.spoolman ? ' · Spoolman' : ''), stats + pageButtons() + fidBtn + runoutBtn + setBtn);
     html += '<div class="main"><div class="scroll" id="scroll">' + headsStrip(afc);
     for (const unit of units) html += unitCard(unit);
     html += '</div>';
     if (runoutOpen) html += runoutSheet();
     else if (fidOpen) html += fidSheet();
     else if (setOpen) html += settingsSheet();
+    else if (page && sheets()) html += pageSheet();
     else if (selected && laneByName(selected)) html += editor(laneByName(selected));
     html += '</div>';
+    if (windowOpen && page === 'updates' && sheets()) html += installerWindow();
     const dryOpen = dryUnit && unitByName(dryUnit) && unitByName(dryUnit).dryer;
     if (dryOpen) html += dryPopup(unitByName(dryUnit));
     $app.innerHTML = html;
@@ -384,17 +389,19 @@
     }
     if (dryOpen) bindDry(unitByName(dryUnit));
     for (const el of document.querySelectorAll('.lane[data-lane]')) {
-      el.onclick = () => { selected = el.dataset.lane === selected ? null : el.dataset.lane; editorDirty = false; dryUnit = null; runoutOpen = false; fidOpen = false; setOpen = false; render(); };
+      el.onclick = () => { selected = el.dataset.lane === selected ? null : el.dataset.lane; editorDirty = false; dryUnit = null; runoutOpen = false; fidOpen = false; setOpen = false; closePage(); render(); };
     }
     const ro = document.getElementById('runout');
-    if (ro) ro.onclick = () => { runoutOpen = !runoutOpen; fidOpen = false; setOpen = false; selected = null; dryUnit = null; render(); };
+    if (ro) ro.onclick = () => { runoutOpen = !runoutOpen; fidOpen = false; setOpen = false; selected = null; dryUnit = null; closePage(); render(); };
     const fid = document.getElementById('fid');
-    if (fid) fid.onclick = () => { fidOpen = !fidOpen; runoutOpen = false; setOpen = false; selected = null; dryUnit = null; if (fidOpen) readFilamentIds(); render(); };
+    if (fid) fid.onclick = () => { fidOpen = !fidOpen; runoutOpen = false; setOpen = false; selected = null; dryUnit = null; closePage(); if (fidOpen) readFilamentIds(); render(); };
     const set = document.getElementById('settings');
-    if (set) set.onclick = () => { setOpen = !setOpen; runoutOpen = false; fidOpen = false; selected = null; dryUnit = null; if (setOpen) readSettings(); render(); };
+    if (set) set.onclick = () => { setOpen = !setOpen; runoutOpen = false; fidOpen = false; selected = null; dryUnit = null; closePage(); if (setOpen) readSettings(); render(); };
+    for (const el of document.querySelectorAll('[data-page]')) el.onclick = () => openPage(el.dataset.page);
     if (runoutOpen) bindRunout();
     else if (fidOpen) bindFid();
     else if (setOpen) bindSettings();
+    else if (page && sheets()) bindPage();
     else if (selected) bindEditor(laneByName(selected));
   }
 
@@ -504,6 +511,341 @@
 
   function bindFid() {
     document.getElementById('close').onclick = () => { fidOpen = false; render(); };
+  }
+
+  // ------------------------------------------------------------------ files, log and updates
+  // Official OrcaSlicer's Device tab has no Storage, Assistant or Update page for a plugin's
+  // printer, so the AFC tab shows them there as sheets; the AFC build has them on the Device tab.
+  let page = '';             // panel: the open one of those sheets: 'files', 'log' or 'updates'
+  let pages = null;          // get_pages: what the printer agent has for the log and updates
+  let pagesJson = '';
+  let filesRoot = 'gcodes';  // the Files sheet's folder: 'gcodes' or 'timelapse'
+  let files = null;          // its files, newest first; null while they are read
+  const thumbs = {};         // a G-code file's thumbnail by its key, '' for none
+  let logDebug = false;      // the Log sheet shows AFC's DEBUG lines too
+  let logScrolled = false;   // its lines were scrolled to their end since it opened
+  let armed = '';            // the button that asks for a second click, by its data-arm
+  let armedTimer = null;
+  let windowOpen = false;    // the installer's window is open over the Updates sheet
+  let windowKey = '';        // what its answer row was drawn for
+  let windowText = '';       // what is typed in its answer box
+  let watchedAt = 0;         // when the window last renewed the agent's watch
+
+  function sheets() { return !!state && state.afc_build === false; }
+
+  function pageButtons() {
+    if (!sheets()) return '';
+    const log = pages && pages.agent_log;
+    const problems = log && log.problems ? log.problems.length : 0;
+    const newer = pages && ((pages.afc_version && pages.afc_version.newer) || (pages.afc_devices || []).some((d) => d.newer));
+    const b = (id, label, title, badge) => '<button class="btn' + (page === id ? ' on' : '') + '" data-page="' + id + '" title="' + title + '">' +
+      label + (badge ? '<span class="count">' + badge + '</span>' : '') + '</button>';
+    return b('files', 'Files', 'The G-code files and timelapses on the printer', '') +
+      b('log', 'Log', 'AFC\'s errors and warnings, and AFC.log', problems || '') +
+      b('updates', 'Updates', 'AFC\'s version, and its BridgeBox and BoxTurtle firmware', newer ? '1' : '');
+  }
+
+  function closePage() {
+    if (windowOpen) closeWindow();
+    page = '';
+    armed = '';
+  }
+
+  function openPage(id) {
+    page = page === id ? '' : id;
+    runoutOpen = false; fidOpen = false; setOpen = false; selected = null; dryUnit = null; armed = '';
+    if (windowOpen && page !== 'updates') closeWindow();
+    if (page === 'files') readFiles();
+    if (page === 'log') logScrolled = false;
+    if (page === 'log' || page === 'updates') readPages();
+    render();
+  }
+
+  async function readPages() {
+    let data;
+    try {
+      data = await call('get_pages');
+    } catch (e) {
+      data = { agent: false, hint: e.message };
+    }
+    const json = JSON.stringify(data);
+    if (json === pagesJson) return;
+    const before = pages;
+    pages = data;
+    pagesJson = json;
+    if (!page) return;
+    // While only the window's screen changed, it alone is drawn again, which keeps what is typed in it.
+    const rest = (p) => JSON.stringify(Object.assign({}, p, { window: null }));
+    if (windowOpen && before && rest(before) === rest(data) && document.getElementById('win-live') && answerKey() === windowKey) drawWindow();
+    else render();
+  }
+
+  async function readFiles() {
+    const root = filesRoot;
+    try {
+      const data = await call('list_files', { root: root });
+      if (root !== filesRoot) return;
+      files = data.rows || [];
+    } catch (e) {
+      if (root !== filesRoot) return;
+      files = [];
+      toast(e.message, true);
+    }
+    if (page !== 'files') return;
+    render();
+    const wanted = files.filter((f) => f.thumb && !(f.key in thumbs)).map((f) => f.key);
+    if (wanted.length) {
+      try {
+        Object.assign(thumbs, (await call('file_thumbs', { keys: wanted })).thumbs || {});
+      } catch (e) { /* the rows keep their icon */ }
+    }
+    // The metadata of the files past the first ones comes with the next read.
+    if (page === 'files' && root === filesRoot && (wanted.length || files.some((f) => f.known === false))) {
+      if (files.some((f) => f.known === false)) setTimeout(() => { if (page === 'files' && root === filesRoot) readFiles(); }, 300);
+      else render();
+    }
+  }
+
+  // A button that acts on its second click within a few seconds: Print, Delete, Update, Run.
+  function armBtn(key, label, sure, kind, disabled, title) {
+    return '<button class="btn sm' + (kind ? ' ' + kind : '') + '" data-arm="' + esc(key) + '"' + (disabled ? ' disabled' : '') +
+      (title ? ' title="' + esc(title) + '"' : '') + '>' + (armed === key ? sure : label) + '</button>';
+  }
+
+  function arm(key, act) {
+    if (armed !== key) {
+      armed = key;
+      clearTimeout(armedTimer);
+      armedTimer = setTimeout(() => { armed = ''; render(); }, 4000);
+      render();
+      return;
+    }
+    armed = '';
+    clearTimeout(armedTimer);
+    act();
+  }
+
+  function sheetHead(title, hint) {
+    return '<div class="drawer wide" id="drawer"><div class="sheet-head"><span class="logo">' + icon('afc') + '</span>' +
+      '<div class="grow"><h2>' + title + '</h2><span class="hint">' + hint + '</span></div>' +
+      '<button class="btn icon ghost" id="close" title="Close">' + icon('close') + '</button></div>';
+  }
+
+  function pageSheet() {
+    if (page === 'files') return sheetHead('Files', 'On the printer, newest first. Print starts a file on the lanes its T numbers name now.') + filesBody() + '</div>';
+    if (page === 'log') return sheetHead('Log', 'AFC.log on the printer: AFC\'s errors and warnings since the last Clear, and its last lines.') + logBody() + '</div>';
+    return sheetHead('Updates', 'AFC on the printer beside the newest on GitHub, and the firmware of its BridgeBoxes, AMS units, displays and BoxTurtles.') +
+      updatesBody() + '</div>';
+  }
+
+  function noAgent() {
+    return '<div class="sheet-body"><div class="hint">' + esc(pages ? pages.hint : 'Reading…') + '</div></div>';
+  }
+
+  function size(bytes) {
+    return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  function when(seconds) {
+    const d = new Date(seconds * 1000);
+    return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
+      d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function filesBody() {
+    const tab = (id, label) => '<button class="btn sm' + (filesRoot === id ? ' on' : '') + '" data-root="' + id + '">' + label + '</button>';
+    let html = '<div class="sheet-body"><div class="actions tabs">' + tab('gcodes', 'G-code') + tab('timelapse', 'Timelapse') + '</div>';
+    if (files === null) html += '<div class="hint">Reading the printer\'s files…</div>';
+    else if (!files.length) html += '<div class="hint">' + (filesRoot === 'gcodes' ? 'No G-code files on the printer.' : 'No timelapses on the printer.') + '</div>';
+    const gcode = filesRoot === 'gcodes';
+    for (const f of files || []) {
+      const t = thumbs[f.key];
+      const facts = [when(f.modified), size(f.size), f.time ? duration(f.time) : '', f.weight ? grams(f.weight) : ''].filter(Boolean)
+        .map((x) => '<span class="nw">' + esc(x) + '</span>').join(' · ');
+      html += '<div class="file-row"><div class="thumb">' + (t ? '<img src="' + esc(t) + '" alt="">' : icon(gcode ? 'nozzle' : 'open')) + '</div>' +
+        '<div class="who"><b title="' + esc(f.path) + '">' + esc(f.name) + '</b><span class="hint">' + facts + '</span></div><div class="then">' +
+        (gcode ? armBtn('print:' + f.path, 'Print', 'Start it?', 'primary') : '') +
+        '<button class="btn sm" data-open="' + esc(f.path) + '">Download</button>' + armBtn('delete:' + f.path, 'Delete', 'Delete it?', 'danger') + '</div></div>';
+    }
+    return html + '</div>';
+  }
+
+  function logBody() {
+    if (!pages || !pages.agent) return noAgent();
+    const log = pages.agent_log || {};
+    if (!log.lines) return '<div class="sheet-body"><div class="hint">Reading AFC.log…</div></div>';
+    const problems = log.problems || [];
+    let html = '<div class="sheet-body"><div class="section-label">Errors and warnings</div>';
+    if (!problems.length) html += '<div class="hint">None since the last Clear.</div>';
+    for (const p of problems) {
+      const bad = p.type === 'error';
+      html += '<div class="problem"><span class="pill ' + (bad ? 'bad' : 'warn') + '">' + (bad ? 'Error' : 'Warning') + '</span>' +
+        '<span class="text">' + esc(p.text) + (p.count > 1 ? ' <b>×' + p.count + '</b>' : '') + '</span><span class="hint">' + esc(p.time) + '</span></div>';
+    }
+    const shown = log.lines.filter((l) => logDebug || l[0] !== 'd');
+    html += '<div class="section-label log-label">Last lines<label class="switch"><input type="checkbox" id="log-debug"' + (logDebug ? ' checked' : '') +
+      '> Debug lines</label></div><div class="log" id="log-lines">' + shown.map((l) => '<div class="lv-' + esc(l[0]) + '">' + esc(l[1]) + '</div>').join('') +
+      '</div></div><div class="sheet-foot"><button class="btn" id="log-clear" title="Empty AFC\'s message queue and list only what AFC logs from now on">Clear</button>' +
+      '<button class="btn" id="log-download" title="Open AFC.log from the printer in the browser">Download</button></div>';
+    return html;
+  }
+
+  function devIcon(name) {
+    return { ams: 'ams', ams_ht: 'amsht', ams_lite: 'ams', boxturtle: 'boxturtle' }[name] || 'afc';
+  }
+
+  function updatesBody() {
+    if (!pages || !pages.agent) return noAgent();
+    const v = pages.afc_version || {};
+    const inst = pages.afc_installer || {};
+    const latest = v.latest || {};
+    const branches = Object.keys(latest).map((b) => b + ' ' + latest[b]).join(' · ');
+    const counts = [v.units ? v.units + (v.units === 1 ? ' unit' : ' units') : '', v.lanes ? v.lanes + (v.lanes === 1 ? ' lane' : ' lanes') : ''].filter(Boolean).join(' · ');
+    let html = '<div class="sheet-body"><div class="section-label">AFC</div><div class="dev-row"><span class="unit-icon">' + icon('afc') + '</span>' +
+      '<div class="who"><b>AFC Klipper Add-On</b><span class="hint">' + esc(counts) + '</span></div><div class="then"><span>' + esc(v.installed || 'Not reported') + '</span>' +
+      (v.newer ? '<span class="pill accent">Newer on GitHub</span>' : '') + '</div></div>';
+    if (branches) html += '<div class="hint">Newest on GitHub: ' + esc(branches) + '</div>';
+    html += '<div class="actions">';
+    if (inst.running) html += '<button class="btn" id="win-show">Show the ' + (inst.mode === 'install' ? 'installer' : 'updater') + '</button>';
+    else if (inst.available) {
+      const hint = 'Runs on the printer in a window here. Klipper restarts when it changes AFC\'s files.';
+      if (inst.update !== false) html += armBtn('start:update', 'Run updater', 'Run it?', '', false, hint);
+      html += armBtn('start:install', 'Run installer', 'Run it?', '', false, hint);
+    } else if (inst.why) html += '<span class="hint">' + esc(inst.why) + '</span>';
+    if (v.url) html += '<button class="btn ghost" id="afc-github">GitHub</button>';
+    html += '</div>';
+    const rows = pages.afc_devices || [];
+    if (rows.length) html += '<div class="section-label">Firmware</div>';
+    for (const d of rows) {
+      const facts = [d.model, d.link, d.units, d.address].filter(Boolean).join(' · ');
+      const ver = d.version ? d.version + (d.latest && d.newer ? ' → ' + d.latest : '') : d.latest ? 'Newest ' + d.latest : '';
+      const tone = d.state === 'failed' ? ' bad' : d.state === 'done' ? ' ok' : '';
+      html += '<div class="dev-row"><span class="unit-icon">' + icon(devIcon(d.icon)) + '</span><div class="who"><b>' + esc(d.title) + '</b>' +
+        '<span class="hint">' + esc(facts) + '</span>' + (d.message ? '<span class="dev-msg' + tone + '">' + esc(d.message) + '</span>' : '') +
+        (d.state === 'running' && d.progress >= 0 ? '<div class="progress"><i style="width:' + Math.min(100, d.progress) + '%"></i></div>' : '') + '</div>' +
+        '<div class="then"><span>' + esc(ver) + '</span>' +
+        (d.updatable && (d.newer || d.resume) ? armBtn('update:' + d.id, d.resume ? 'Finish' : 'Update', 'Update it?', 'primary', !d.ready,
+          d.ready ? '' : 'Not while the printer prints or another update runs') : '') + '</div></div>';
+    }
+    return html + '</div>';
+  }
+
+  // ---- the installer's window: AFC's updater or installer running on the printer
+  function answerKey() {
+    const w = (pages && pages.window) || {};
+    return [!!w.running && !w.away, !!w.password].join();
+  }
+
+  function windowLive() {
+    const w = (pages && pages.window) || {};
+    const term = (w.lines || []).map((runs) => '<div>' + (runs.length ? runs.map((r) => '<span style="color:' + esc(r[0] || 'inherit') +
+      (r[2] ? ';background:' + esc(r[2]) : '') + '">' + esc(r[1]) + '</span>').join('') : '&nbsp;') + '</div>').join('');
+    const status = w.starting ? 'Starting…' : w.away ? 'Klipper is not answering' : w.running ? 'Running' :
+      w.ended === 'restarted' ? 'Klipper restarted, which ended it' : w.result ? w.result + (w.exit_code != null ? ' (exit code ' + w.exit_code + ')' : '') : '';
+    const hint = w.hint === 'password' ? (w.password ? 'It asks for a password: type it below. It goes to AFC, not into Klipper\'s log.' :
+      'It asks for a password, which can\'t be typed from here.') : w.hint === 'sudo' ? 'sudo asked for a password, which can\'t be typed from here.' : '';
+    return '<div class="term" id="win-term">' + term + '</div><div class="win-status"><span>' + esc(status) + '</span>' +
+      (w.error ? '<span class="dev-msg bad">' + esc(w.error) + '</span>' : '') + (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>' +
+      '<div class="actions">' + (w.choices || []).map((c) => '<button class="btn sm" data-answer="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join('') + '</div>';
+  }
+
+  function installerWindow() {
+    const w = (pages && pages.window) || {};
+    windowKey = answerKey();
+    const live = w.running && !w.away;
+    const name = w.mode === 'install' ? 'AFC installer' : 'AFC updater';
+    return '<div class="modal-back"><div class="modal term-modal"><h2>' + icon('afc') + name + '</h2><div id="win-live">' + windowLive() + '</div>' +
+      (live ? '<div class="win-answer"><input id="win-text" type="' + (w.password ? 'password' : 'text') + '" autocomplete="off" placeholder="' +
+        (w.password ? 'Password' : 'Answer') + '" value="' + esc(windowText) + '"><button class="btn sm" id="win-send">Send</button></div>' : '') +
+      '<div class="actions"><div class="grow"></div>' + (live ? armBtn('stop', 'Stop', 'Stop it?', 'danger') : '') +
+      '<button class="btn sm" id="win-close">Close</button></div></div></div>';
+  }
+
+  function drawWindow() {
+    const term = document.getElementById('win-term');
+    const atEnd = !term || term.scrollTop + term.clientHeight >= term.scrollHeight - 4;
+    document.getElementById('win-live').innerHTML = windowLive();
+    bindWindowLive(atEnd);
+  }
+
+  function bindWindowLive(atEnd) {
+    const term = document.getElementById('win-term');
+    if (term && atEnd) term.scrollTop = term.scrollHeight;
+    for (const el of document.querySelectorAll('[data-answer]')) el.onclick = () => installer({ action: 'answer', text: el.dataset.answer });
+  }
+
+  async function installer(job) {
+    try {
+      await call('installer', job);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    readPages();
+  }
+
+  function openWindow() {
+    windowOpen = true;
+    watchedAt = Date.now();
+    installer({ action: 'watch', on: true });
+    render();
+  }
+
+  function closeWindow() {
+    windowOpen = false;
+    windowText = '';
+    installer({ action: 'watch', on: false });
+  }
+
+  function bindWindow() {
+    bindWindowLive(true);
+    const text = document.getElementById('win-text');
+    const send = () => {
+      const w = (pages && pages.window) || {};
+      installer({ action: w.password ? 'password' : 'answer', text: windowText });
+      windowText = '';
+      if (text) text.value = '';
+    };
+    if (text) {
+      text.oninput = () => { windowText = text.value; };
+      text.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+    }
+    const sendBtn = document.getElementById('win-send');
+    if (sendBtn) sendBtn.onclick = send;
+    document.getElementById('win-close').onclick = () => { closeWindow(); render(); };
+  }
+
+  function bindPage() {
+    document.getElementById('close').onclick = () => { if (windowOpen) closeWindow(); page = ''; render(); };
+    for (const el of document.querySelectorAll('[data-root]')) {
+      el.onclick = () => { if (filesRoot !== el.dataset.root) { filesRoot = el.dataset.root; files = null; armed = ''; readFiles(); render(); } };
+    }
+    for (const el of document.querySelectorAll('[data-open]')) {
+      el.onclick = () => call('open_file', { root: filesRoot, path: el.dataset.open }).catch((e) => toast(e.message, true));
+    }
+    for (const el of document.querySelectorAll('[data-arm]')) {
+      const key = el.dataset.arm;
+      const [what, rest] = [key.split(':')[0], key.slice(key.indexOf(':') + 1)];
+      el.onclick = () => arm(key, () => {
+        if (what === 'print') run(() => call('print_file', { path: rest }), 'Printing ' + rest);
+        else if (what === 'delete') run(() => call('delete_file', { root: filesRoot, path: rest }), 'Deleted ' + rest).then(readFiles);
+        else if (what === 'update') run(() => call('device_update', { device: rest }), 'Update started').then(readPages);
+        else if (what === 'start') { openWindow(); installer({ action: 'start', mode: rest }); }
+        else if (what === 'stop') installer({ action: 'stop' });
+      });
+    }
+    const debug = document.getElementById('log-debug');
+    if (debug) debug.onchange = () => { logDebug = debug.checked; logScrolled = false; render(); };
+    const lines = document.getElementById('log-lines');
+    if (lines && !logScrolled) { lines.scrollTop = lines.scrollHeight; logScrolled = true; }
+    const clear = document.getElementById('log-clear');
+    if (clear) clear.onclick = () => run(() => call('clear_log'), 'Cleared').then(() => setTimeout(readPages, 1500));
+    const download = document.getElementById('log-download');
+    if (download) download.onclick = () => call('open_file', { root: 'logs', path: pages.agent_log.file }).catch((e) => toast(e.message, true));
+    const github = document.getElementById('afc-github');
+    if (github) github.onclick = () => call('open_github').catch((e) => toast(e.message, true));
+    const show = document.getElementById('win-show');
+    if (show) show.onclick = openWindow;
+    if (windowOpen) bindWindow();
   }
 
   function bindRunout() {
@@ -1104,7 +1446,15 @@
       if (dryStarting && Date.now() > dryStarting.until) render();
       const dryEditing = dryUnit && !((unitByName(dryUnit) || {}).dryer || {}).drying && !(dryStarting && dryStarting.unit === dryUnit);
       if (document.hidden || busy || editorDirty || dryEditing || pending.size) return;
-      load(true);
+      load(true).then(() => { if (page === 'log' || (page === 'updates' && !windowOpen)) readPages(); });
     }, 5000);
+    setInterval(() => {
+      if (!windowOpen || document.hidden || pending.size) return;
+      // The agent reads the installer's log while a window renews its watch.
+      if (Date.now() - watchedAt > 5000) {
+        watchedAt = Date.now();
+        installer({ action: 'watch', on: true });
+      } else readPages();
+    }, 1000);
   }
 })();

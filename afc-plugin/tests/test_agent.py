@@ -1654,6 +1654,66 @@ class InstallerTest(Case):
             self.assertEqual(self.installer(**request), afc_agent.ERR_INVALID_RESULT)
 
 
+class TabPagesTest(Case):
+    """The AFC tab's Log and Updates sheets in official OrcaSlicer (board.py):
+    the agent hands the tab what it pushed for the Assistant and Update pages,
+    and takes those pages' commands from it."""
+
+    def test_the_tab_finds_the_agent(self):
+        self.assertIs(afc_agent.board.agent(), self.agent)
+        self.agent.on_unload()
+        self.assertIsNone(afc_agent.board.agent())
+
+    def test_what_it_pushed(self):
+        self.fake.logs["AFC.log"] = DeviceTabTest.LOG
+        self.assertIsNone(self.agent.page_view(self.fake.url))
+        self.connect()
+        push = self.push()
+        view = self.agent.page_view(self.fake.url)
+        self.assertEqual(view, {"agent_log": push["agent_log"], "afc_version": push["afc_version"],
+                                "afc_devices": push["afc_devices"], "afc_installer": push["afc_installer"],
+                                "window": {}})
+        self.assertEqual(view["afc_version"]["latest"], {"main": "1.2.0", "DEV": "1.2.8"})
+        self.assertIsNone(self.agent.page_view("http://10.0.0.9:7125"))
+
+    def test_the_same_printer_by_its_address(self):
+        same = afc_agent.same_address
+        self.assertTrue(same("http://u1.local", "http://U1.local:80/"))
+        self.assertTrue(same("https://voron", "https://voron:443"))
+        self.assertTrue(same("http://10.0.0.5:7125", "http://10.0.0.5:7125"))
+        self.assertFalse(same("http://10.0.0.5:7125", "http://10.0.0.5"))
+        self.assertFalse(same("http://voron", "https://voron"))
+        self.assertFalse(same("", ""))
+
+    def test_its_commands(self):
+        self.fake.logs["AFC.log"] = DeviceTabTest.LOG
+        self.connect()
+        self.push()
+        self.assertEqual(self.agent.page_command(self.fake.url, {"command": "clear_agent_log"}), 0)
+        self.agent._gcode.call(lambda: None, 5)
+        self.assertEqual(self.fake.database["orca_afc"]["log_cleared"], DeviceTabTest.LOG.splitlines()[-1])
+        self.assertEqual(self.agent.page_command(self.fake.url, {"command": "afc_device_update", "device": "nope"}),
+                         afc_agent.ERR_INVALID_RESULT)
+        # Only those pages' commands, and only for a printer it serves.
+        self.assertEqual(self.agent.page_command(self.fake.url, {"command": "gcode_line", "param": "M112"}),
+                         afc_agent.FAILED)
+        self.assertEqual(self.agent.page_command("http://10.0.0.9:7125", {"command": "clear_agent_log"}),
+                         afc_agent.FAILED)
+        self.assertNotIn("M112", self.fake.scripts)
+
+    def test_the_installer_window(self):
+        self.fake.objects["AFC_installer"] = {
+            "available": True, "why": "", "git": True, "branch": "BridgeBox", "running": True, "mode": "update",
+            "session": 1, "size": len(InstallerTest.MENU), "result": "running", "exit_code": None}
+        self.fake.logs["AFC.log"] = ""
+        self.fake.logs["AFC_installer.log"] = InstallerTest.MENU
+        self.connect()
+        self.assertEqual(self.agent.page_command(self.fake.url, {"command": "afc_installer", "action": "watch", "on": True}), 0)
+        screen = self.calls.messages("print", "afc_installer")[-1]["installer"]
+        self.assertEqual(self.agent.page_view(self.fake.url)["window"], screen)
+        self.assertEqual(screen["lines"][-1], [["", "Enter your choice:"]])
+
+
 class UnitLayoutTest(Case):
     """The AFC build of OrcaSlicer: trays by AFC unit, a tool as an AMS HT, and the drying popup."""
 

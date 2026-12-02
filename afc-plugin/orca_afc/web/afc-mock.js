@@ -76,7 +76,7 @@
   };
 
   function state(includeProject) {
-    const s = { connected: true, afc: JSON.parse(JSON.stringify(afc)) };
+    const s = { connected: true, afc: JSON.parse(JSON.stringify(afc)), afc_build: prefs.afc_build };
     if (includeProject) s.project = JSON.parse(JSON.stringify(project));
     return s;
   }
@@ -93,6 +93,41 @@
     { filament: 9, name: 'Sunlu PETG', material: 'PETG', filament_id: '', preset: '', state: 'none' },
     { filament: 1, name: 'Elegoo PLA+', material: 'PLA', filament_id: 'OFk2lX0a', preset: 'Elegoo PLA+ @System', state: 'has' },
   ];
+
+  // The Files, Log and Updates sheets (official OrcaSlicer).
+  const now = Date.now() / 1000;
+  const files = {
+    gcodes: [
+      { path: 'benchy_PLA_1h12m.gcode', name: 'benchy_PLA_1h12m.gcode', modified: now - 600, size: 4718592, time: 4320, weight: 14.2, thumb: '', key: 'benchy@1', known: true },
+      { path: 'parts/bracket_PETG.gcode', name: 'bracket_PETG.gcode', modified: now - 86400, size: 1258291, time: 2700, weight: 31.5, thumb: '', key: 'bracket@1', known: true },
+      { path: 'four_color_cube.gcode', name: 'four_color_cube.gcode', modified: now - 3 * 86400, size: 9437184, time: 11520, weight: 58.0, thumb: '', key: 'cube@1', known: true },
+    ],
+    timelapse: [
+      { path: 'timelapse_benchy_PLA_1h12m.mp4', name: 'timelapse_benchy_PLA_1h12m.mp4', modified: now - 300, size: 18874368 },
+    ],
+  };
+  const pages = {
+    agent: true,
+    agent_log: {
+      name: 'AFC.log', file: 'logs/AFC.log',
+      problems: [
+        { type: 'warning', time: '10:42:07', text: 'lane3 spool is below 50 g', count: 2 },
+        { type: 'error', time: '10:44:51', text: 'lane12 failed to load: the toolhead sensor did not trigger', count: 1 },
+      ],
+      lines: [
+        ['i', '10:42:01 Loading lane2'], ['d', '10:42:01 lane2 speed 120 mm/s'], ['i', '10:42:05 lane2 loaded to the toolhead'],
+        ['w', '10:42:07 lane3 spool is below 50 g'], ['i', '10:44:40 Loading lane12'], ['e', '10:44:51 lane12 failed to load: the toolhead sensor did not trigger'],
+      ],
+    },
+    afc_version: { installed: '1.0.31', latest: { main: '1.0.32', DEV: '1.0.33' }, newer: true, url: 'https://github.com/ArmoredTurtle/AFC-Klipper-Add-On', units: 3, lanes: 14 },
+    afc_installer: { available: true, running: false, mode: '', update: true },
+    afc_devices: [
+      { id: 'bridge1', icon: 'bridgebox', title: 'BridgeBox 1', model: 'S3', link: 'USB', units: '2 AMS 2 Pro', address: '', version: '2.4.0', latest: '2.5.1', newer: true, updatable: true, ready: true, state: '', message: '', progress: -1 },
+      { id: 'ams1', icon: 'ams', title: 'AMS 2 Pro 1', model: 'AMS 2 Pro', link: 'BridgeBox 1', version: '00.00.06.40', latest: '00.00.06.40', newer: false, updatable: true, ready: true, state: '', message: '', progress: -1 },
+      { id: 'turtle1', icon: 'boxturtle', title: 'Turtle_1', model: 'BoxTurtle', link: 'USB', version: '0.3.2', latest: '', newer: false, updatable: false, ready: true, state: '', message: '', progress: -1 },
+    ],
+    window: {},
+  };
 
   function reply(id, ok, message, data) {
     setTimeout(() => handlers.forEach((h) => h({ afc_id: id, ok: ok, message: message, data: data })), 120);
@@ -175,6 +210,35 @@
         case 'set_settings':
           Object.assign(prefs, msg.params || {});
           return reply(msg.afc_id, true, '', Object.assign({}, prefs));
+        case 'get_pages':
+          return reply(msg.afc_id, true, '', JSON.parse(JSON.stringify(pages)));
+        case 'list_files':
+          return reply(msg.afc_id, true, '', { rows: JSON.parse(JSON.stringify(files[p.root] || [])) });
+        case 'file_thumbs':
+          return reply(msg.afc_id, true, '', { thumbs: {} });
+        case 'print_file':
+          return reply(msg.afc_id, false, 'Demo page: nothing printed');
+        case 'delete_file':
+          files[p.root] = (files[p.root] || []).filter((f) => f.path !== p.path);
+          return reply(msg.afc_id, true, '', {});
+        case 'clear_log':
+          pages.agent_log.problems = [];
+          return reply(msg.afc_id, true, '', {});
+        case 'device_update': {
+          const d = pages.afc_devices.find((x) => x.id === p.device);
+          if (d) Object.assign(d, { state: 'running', message: 'Updating…', progress: 30, ready: false });
+          return reply(msg.afc_id, true, '', {});
+        }
+        case 'installer':
+          if (p.action === 'start') {
+            pages.afc_installer.running = true;
+            pages.afc_installer.mode = p.mode;
+            pages.window = { running: true, mode: p.mode, lines: [[['#7fd7ff', p.mode === 'install' ? 'AFC installer' : 'AFC updater']], [['', 'Demo page: nothing runs here']]], choices: [['y', 'Yes'], ['n', 'No']] };
+          } else if (p.action === 'stop') {
+            pages.afc_installer.running = false;
+            pages.window = Object.assign({}, pages.window, { running: false, result: 'Stopped', choices: [] });
+          }
+          return reply(msg.afc_id, true, '', {});
         default:
           return reply(msg.afc_id, true, '', {});
       }

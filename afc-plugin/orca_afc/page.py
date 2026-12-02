@@ -9,8 +9,8 @@ from pathlib import Path
 
 import orca
 
+from . import board, presets, protocol, settings, storage, upstream, worker
 from . import manager as afc_manager
-from . import presets, protocol, settings, worker
 from .connection import printer_connection
 from .moonraker import Moonraker
 from .protocol import AFCError
@@ -18,6 +18,11 @@ from .protocol import AFCError
 WEB = Path(__file__).resolve().parent / "web"
 # The page's commands that match Spoolman filaments to OrcaSlicer's presets, read on the UI thread.
 FILAMENT_ID_COMMANDS = ("filament_id_plan",)
+# The Log and Updates sheets' commands (official OrcaSlicer), as the printer agent takes them from
+# the AFC build's Assistant and Update pages (board.py).
+AGENT_COMMANDS = {"clear_log": "clear_agent_log", "device_update": "afc_device_update", "installer": "afc_installer"}
+NO_AGENT = ("AFC's log and updates show here while OrcaSlicer is connected to this printer through the AFC agent: "
+            "pick AFC (Klipper) as its printer agent and open it on the Device tab.")
 
 
 def page_html(view: str = "panel", mode: str = "") -> str:
@@ -41,6 +46,7 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
         self.manager = afc_manager.shared()
         self.worker = worker.shared()
         self.ids = presets.FilamentIds()  # the filament ids of OrcaSlicer's presets, read once each
+        self.files = storage.Files()      # the Files sheet's reads
         settings.attach(self)  # the plugin's own switches live in this tab's config
 
     def get_name(self):
@@ -117,7 +123,28 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
                 raise AFCError(str(error))
         if cmd == "get_state":
             error = manager.refresh(client) if client and params.get("refresh", True) else ""
-            return manager.state(printer, hint, error)
+            # afc_build: official OrcaSlicer gets the Files, Log and Updates sheets.
+            return dict(manager.state(printer, hint, error), afc_build=settings.afc_build())
+        if cmd == "get_pages":
+            agent = board.agent()
+            view = agent.page_view(printer) if agent is not None and printer else None
+            return dict(view, agent=True) if view is not None else {"agent": False, "hint": hint or NO_AGENT}
+        if cmd in AGENT_COMMANDS:
+            agent = board.agent()
+            job = dict(params, command=AGENT_COMMANDS[cmd])
+            code = agent.page_command(printer, job) if agent is not None and printer else -1
+            if code == -1:
+                raise AFCError(hint or NO_AGENT)
+            if code != 0:
+                raise AFCError("The printer can't do that now")
+            return {}
+        if cmd == "open_github":
+            webbrowser.open(upstream.REPO)
+            return {}
+        if cmd in ("list_files", "file_thumbs", "print_file", "delete_file", "open_file"):
+            if client is None:
+                raise AFCError(hint or "The printer is not connected")
+            return self._files(cmd, params, client)
         if cmd == "open_spoolman":
             url = protocol.spoolman_for_printer(manager.snapshot.spoolman_url, printer)
             if not url:
@@ -142,3 +169,25 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
         # What the printer has now, with the error (if any) for the page to show.
         refresh_error = manager.refresh(client)
         return manager.state(printer, hint, error or refresh_error)
+
+    def _files(self, cmd: str, params: dict, client):
+        """The Files sheet's commands (storage.py), and Download on the Log sheet."""
+        root, path = params.get("root"), params.get("path")
+        if cmd == "list_files":
+            return {"rows": self.files.list(client, root)}
+        if cmd == "file_thumbs":
+            return {"thumbs": self.files.thumbs(client, params.get("keys"))}
+        if cmd == "print_file":
+            storage.start(client, path)
+            return {}
+        if cmd == "delete_file":
+            storage.delete(client, root, path)
+            return {}
+        # open_file: AFC.log comes as the log sheet names it, "logs/<its path there>".
+        if root == "logs" and isinstance(path, str) and path.startswith("logs/") and storage.valid_log(path[5:]):
+            webbrowser.open(storage.file_url(client, "logs", path[5:]))
+        elif storage.valid(root, path):
+            webbrowser.open(storage.file_url(client, root, path))
+        else:
+            raise AFCError("No such file")
+        return {}

@@ -144,7 +144,7 @@ class AFCPageTest(unittest.TestCase):
         answer = self.ask("get_state")
         self.assertTrue(answer["ok"])
         self.assertEqual(answer["data"], {"connected": False, "afc": answer["data"]["afc"],
-                                          "hint": "OrcaSlicer has no printer selected."})
+                                          "hint": "OrcaSlicer has no printer selected.", "afc_build": False})
         self.assertFalse(answer["data"]["afc"]["present"])
         answer = self.ask("edit_lane", {"lane": "lane2", "changes": {"weight": 1}})
         self.assertEqual((answer["ok"], answer["message"]), (False, "OrcaSlicer has no printer selected."))
@@ -174,6 +174,73 @@ class AFCPageTest(unittest.TestCase):
         with mock.patch.object(afc_page.webbrowser, "open") as browser:
             self.assertTrue(self.ask("open_spoolman", {"spool_id": 12})["ok"])
         self.assertEqual(browser.call_args.args[0], "http://127.0.0.1:7912/spool/show/12")
+
+    def test_the_state_says_the_afc_build(self):
+        # Official OrcaSlicer gets the Files, Log and Updates sheets; the AFC build has them on its Device tab.
+        self.assertFalse(self.ask("get_state")["data"]["afc_build"])
+        fake_orca.build(self, "2.5.3+afc1")
+        self.assertTrue(self.ask("get_state")["data"]["afc_build"])
+
+    def test_log_and_updates_without_the_agent(self):
+        self.assertEqual(self.ask("get_pages")["data"], {"agent": False, "hint": afc_page.NO_AGENT})
+        answer = self.ask("clear_log")
+        self.assertEqual((answer["ok"], answer["message"]), (False, afc_page.NO_AGENT))
+
+    def test_log_and_updates_from_the_agent(self):
+        class Agent:
+            code = 0
+            jobs = []
+
+            def page_view(self, url):
+                return {"agent_log": {"lines": []}, "window": {}, "url": url}
+
+            def page_command(self, url, job):
+                self.jobs.append((url, job))
+                return self.code
+
+        agent = Agent()
+        afc_page.board.attach(agent)
+        self.addCleanup(afc_page.board.detach, agent)
+        self.assertEqual(self.ask("get_pages")["data"],
+                         {"agent_log": {"lines": []}, "window": {}, "url": self.fake.url, "agent": True})
+        self.assertTrue(self.ask("clear_log")["ok"])
+        self.assertTrue(self.ask("device_update", {"device": "bridge1"})["ok"])
+        self.assertTrue(self.ask("installer", {"action": "start", "mode": "update"})["ok"])
+        self.assertEqual(agent.jobs, [
+            (self.fake.url, {"command": "clear_agent_log"}),
+            (self.fake.url, {"device": "bridge1", "command": "afc_device_update"}),
+            (self.fake.url, {"action": "start", "mode": "update", "command": "afc_installer"})])
+        agent.code = 2
+        answer = self.ask("device_update", {"device": "bridge1", "command": "gcode_line"})
+        self.assertEqual((answer["ok"], answer["message"]), (False, "The printer can't do that now"))
+        self.assertEqual(agent.jobs[-1][1]["command"], "afc_device_update")
+
+    def test_files(self):
+        self.fake.listed["gcodes"] = [{"path": "benchy.gcode", "modified": 2.0, "size": 10}]
+        rows = self.ask("list_files", {"root": "gcodes"})["data"]["rows"]
+        self.assertEqual([(r["path"], r["key"]) for r in rows], [("benchy.gcode", "benchy.gcode@2")])
+        self.assertEqual(self.ask("file_thumbs", {"keys": ["benchy.gcode@2"]})["data"], {"thumbs": {"benchy.gcode@2": ""}})
+        self.assertTrue(self.ask("print_file", {"path": "benchy.gcode"})["ok"])
+        self.assertEqual(self.fake.started, ["benchy.gcode"])
+        self.assertTrue(self.ask("delete_file", {"root": "gcodes", "path": "benchy.gcode"})["ok"])
+        self.assertEqual(self.fake.listed["gcodes"], [])
+
+    def test_download(self):
+        with mock.patch.object(afc_page.webbrowser, "open") as browser:
+            self.assertTrue(self.ask("open_file", {"root": "gcodes", "path": "parts/benchy.gcode"})["ok"])
+            self.assertTrue(self.ask("open_file", {"root": "logs", "path": "logs/klippylogs/AFC.log"})["ok"])
+            for params in ({"root": "logs", "path": "logs/../printer.cfg.log"}, {"root": "logs", "path": "AFC.log"},
+                           {"root": "config", "path": "printer.cfg"}, {"root": "gcodes", "path": "../x.gcode"}):
+                answer = self.ask("open_file", params)
+                self.assertEqual((answer["ok"], answer["message"]), (False, "No such file"), params)
+        self.assertEqual([c.args[0] for c in browser.call_args_list],
+                         [self.fake.url + "/server/files/gcodes/parts/benchy.gcode",
+                          self.fake.url + "/server/files/logs/klippylogs/AFC.log"])
+
+    def test_files_without_a_printer(self):
+        orca.bundle = fake_orca.PresetBundle(None)
+        answer = self.ask("list_files", {"root": "gcodes"})
+        self.assertEqual((answer["ok"], answer["message"]), (False, "OrcaSlicer has no printer selected."))
 
     def test_answers_in_order(self):
         for i in range(5):

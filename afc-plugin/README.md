@@ -20,6 +20,18 @@ you can:
   setting of the same name in your printer presets, where you had one. In
   official OrcaSlicer the sheet also has **Check spools and toolheads before
   printing** (on by default, see [Printer agent](#printer-agent)).
+- in official OrcaSlicer, whose Device tab has no Storage, Assistant or Update
+  page for a plugin's printer, use the **Files**, **Log** and **Updates**
+  sheets instead. **Files** lists the printer's G-code files, newest first with
+  the slicer's time, the filament's weight and a thumbnail, and its timelapses
+  with their previews, to print, download or delete. Print starts a file as
+  Fluidd and Mainsail do, on the lanes its T numbers name now. **Log** shows
+  AFC's errors and warnings since the last Clear and AFC.log's last lines, with
+  Clear and Download. **Updates** shows AFC's version beside the newest on
+  GitHub, runs AFC's updater or installer in a window, and lists the firmware
+  of its BridgeBoxes, AMS units, displays and BoxTurtles with Update. Log and
+  Updates come from the printer agent, so they show while OrcaSlicer is
+  connected to the printer through it.
 
 It talks to Moonraker over HTTP. A lane move that outlasts a web proxy's wait
 (nginx in front of Moonraker gives up after 60 s) keeps running on the printer
@@ -430,6 +442,8 @@ open `orca_afc/web/index.html?mock=1`; `afc-mock.js` answers with made-up lanes.
 | `orca_afc/trays.py` | AFC's lanes as OrcaSlicer's AMS trays, and the print dialog's tray choice |
 | `orca_afc/presets.py` | Which filament preset fits each lane's spool |
 | `orca_afc/printcheck.py` | Official OrcaSlicer's checks of a print before it starts |
+| `orca_afc/storage.py` | The Files sheet (official OrcaSlicer): the printer's G-code files and timelapses |
+| `orca_afc/board.py` | How the Log and Updates sheets (official OrcaSlicer) reach the printer agent |
 | `orca_afc/settings.py` | The plugin's own switches, and which OrcaSlicer build runs it |
 | `orca_afc/opc.py` | Reads the filament ids out of OrcaSlicer's packed vendor profiles (`system/<vendor>.opc`) |
 | `orca_afc/connection.py` | Which Moonraker to talk to: the printer's settings or the plugin config |
