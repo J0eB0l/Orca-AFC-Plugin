@@ -3,7 +3,9 @@ so one prompt at startup covers its threads, GitHub (the Update page's AFC
 versions), the Moonraker of each printer preset that uses the AFC agent and
 reading the project file a print sends, instead of a prompt the first time
 each is used. OrcaSlicer refuses a use it has not been asked for while that
-prompt is open, which a first print or sync would hit.
+prompt is open, which a first print or sync would hit. Without an AFC printer
+preset nothing is asked at startup: the AFC build installs the plugin for
+everyone, and a prompt before any AFC printer exists would only be in the way.
 
 The printer presets come from their files in OrcaSlicer's user folder:
 OrcaSlicer loads plugins on a worker while it loads its presets, so its preset
@@ -109,8 +111,11 @@ def model_folder(environ=os.environ, windows: bool = os.name == "nt", uid=None) 
 
 def declare(request, folder=None) -> None:
     """Asks for the plugin's permissions through `request` (orca.request_permissions),
-    which an OrcaSlicer without it lacks; the plugin then asks as it goes."""
+    which an OrcaSlicer without it lacks, when a printer preset uses the AFC
+    agent; otherwise the plugin asks as it goes."""
     if request is None:
         return
     folder = data_dir() if folder is None else folder
+    if not afc_printers(folder):
+        return
     request(threading=True, network=[GITHUB] + printer_hosts(folder), fs_read=[os.path.join(model_folder(), "*")])

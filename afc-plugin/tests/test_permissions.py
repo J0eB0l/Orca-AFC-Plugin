@@ -40,6 +40,13 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(asked, [{"threading": True, "network": [permissions.GITHUB, "http://192.168.4.36"],
                                   "fs_read": [os.path.join(permissions.model_folder(), "*")]}])
 
+    def test_nothing_asked_without_an_afc_printer(self):
+        self.preset("default", "Other", printer_agent="moonraker", print_host="10.0.0.9")
+        asked = []
+        permissions.declare(lambda **kw: asked.append(kw), self.data)
+        permissions.declare(lambda **kw: asked.append(kw), self.data / "missing")
+        self.assertEqual(asked, [])
+
     def test_model_folder_is_orcaslicers(self):
         # wxWidgets' temporary folder, then OrcaSlicer's folder per user outside Windows (per_user_temp_dir()).
         self.assertEqual(permissions.model_folder({"TMPDIR": "/var/tmp/"}, windows=False, uid=501),
