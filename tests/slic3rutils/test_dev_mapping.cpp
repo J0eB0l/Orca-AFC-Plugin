@@ -87,6 +87,7 @@ TEST_CASE("An AMS unit is shown under the name its status gives it", "[DevFilaSy
     CHECK(ams->GetDisplayName().ToStdString() == "AMS-1");
 }
 
+
 TEST_CASE("A unit names its filament switch and a tray the toolheads it can load into", "[DevFilaSystem]")
 {
     MachineObject obj(nullptr, nullptr, "test", "test_dev", "127.0.0.1");
@@ -145,7 +146,6 @@ TEST_CASE("A filament switch's toolhead goes by its outlet's name, else the prin
     CHECK(obj.switch_toolhead_name(&fila_switch, 5) == "5");
     CHECK(obj.switch_toolhead_name(&fila_switch, -1) == "-1");
 }
-
 TEST_CASE("Switch-bound AMS trays map to the left extruder", "[DevMapping]")
 {
     MachineObject obj(nullptr, nullptr, "test", "test_dev", "127.0.0.1");

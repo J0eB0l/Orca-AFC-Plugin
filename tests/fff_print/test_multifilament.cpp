@@ -29,6 +29,7 @@
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/libslic3r.h"
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <optional>
@@ -392,6 +393,78 @@ TEST_CASE("Per-object wall filament override is honored", "[MultiFilament]")
         { {}, { { "outer_wall_filament_id", 2 }, { "inner_wall_filament_id", 2 } } });
     CHECK(tools_for_role(gcode, "perimeter") == std::set<int>{ 0, 1 });
     CHECK(tools_for_role(gcode, "infill")    == std::set<int>{ 0 }); // infill not overridden: stays on F1
+}
+
+// Filament 3 prints nothing but the brim, so the brim still needs a pass of its own.
+TEST_CASE("Brim prints with its assigned filament", "[MultiFilament]")
+{
+    const int   brim_filament  = GENERATE(2, 3);
+    const char *print_sequence = GENERATE("by layer", "by object");
+    DYNAMIC_SECTION("brim filament " << brim_filament << ", " << print_sequence) {
+        const std::string gcode = slice({ cube(20) },
+            multifilament_config(3, {
+                { "outer_wall_filament_id", 2 },
+                { "inner_wall_filament_id", 2 },
+                { "brim_filament_id",       brim_filament },
+                { "skirt_loops",            0 },
+                { "brim_type",              "outer_only" },
+                { "brim_width",             5 },
+                { "print_sequence",         print_sequence },
+            }));
+        CHECK(tools_for_role(gcode, "brim")      == std::set<int>{ brim_filament - 1 });
+        CHECK(tools_for_role(gcode, "perimeter") == std::set<int>{ 1 });
+    }
+}
+
+// Only the brim and the tool ordering depend on the brim filament on a flat bed.
+TEST_CASE("Changing the brim filament keeps the sliced object", "[MultiFilament]")
+{
+    DynamicPrintConfig config = multifilament_config(3, {
+        { "outer_wall_filament_id", 2 },
+        { "inner_wall_filament_id", 2 },
+        { "brim_filament_id",       2 },
+        { "skirt_loops",            0 },
+        { "brim_type",              "outer_only" },
+        { "brim_width",             5 },
+    });
+    // init_print sets this on its own copy; set it here too so the re-apply below differs in the brim filament only.
+    config.set_key_value("gcode_comments", new ConfigOptionBool(true));
+
+    Print print;
+    Model model;
+    init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config);
+    REQUIRE(tools_for_role(gcode(print), "brim") == std::set<int>{ 1 });
+
+    config.set_deserialize_strict({ { "brim_filament_id", 3 } });
+    DynamicPrintConfig changed = DynamicPrintConfig::full_print_config();
+    changed.apply(config);
+    print.apply(model, changed);
+    CHECK(print.objects().front()->is_step_done(posSupportMaterial));
+    CHECK_FALSE(print.is_step_done(psSkirtBrim));
+    CHECK(tools_for_role(gcode(print), "brim") == std::set<int>{ 2 });
+}
+
+// The wall filament prints the first layer first; a brim left on Default goes with it,
+// a brim assigned to the infill filament waits for that filament's pass.
+TEST_CASE("Brim waits for its assigned filament when another prints first", "[MultiFilament]")
+{
+    auto [brim_filament, brim_tool] = GENERATE(table<int, int>({ { 0, 0 }, { 2, 1 } }));
+    DYNAMIC_SECTION("brim filament " << brim_filament) {
+        const std::string gcode = slice({ cube(20) },
+            multifilament_config(2, {
+                { "outer_wall_filament_id",     1 },
+                { "inner_wall_filament_id",     1 },
+                { "sparse_infill_filament_id",  2 },
+                { "internal_solid_filament_id", 2 },
+                { "top_surface_filament_id",    2 },
+                { "bottom_surface_filament_id", 2 },
+                { "brim_filament_id",           brim_filament },
+                { "skirt_loops",                0 },
+                { "brim_type",                  "outer_only" },
+                { "brim_width",                 5 },
+            }));
+        CHECK(tools_for_role(gcode, "brim") == std::set<int>{ brim_tool });
+    }
 }
 
 // 0-based tool indices extruding under the ";TYPE:" marker of `feature`.
@@ -1121,6 +1194,7 @@ TEST_CASE("Multi-extruder slice stays in bounds with a short max_layer_height", 
     init_and_process_print({ cube(20) }, print, config);
     REQUIRE_FALSE(print.objects().front()->layers().empty());
 }
+
 
 // Shared IMEX printer geometry: 7 logical extruders across 4 physical heads.
 // physical_extruder_map is only honoured when its length matches the nozzle count
@@ -2364,6 +2438,103 @@ TEST_CASE("Nozzle change ramming is symmetric for identical filaments", "[MultiF
     CHECK_THAT(medians[0], Catch::Matchers::WithinRel(medians[1], 0.01));
 }
 
+// Regression for #14753: emit M104 after T0 in single-extruder MM to override firmware/CFS reset.
+TEST_CASE("Single-extruder MM emits M104 after T0 toolchange", "[MultiFilament]")
+{
+    const int expected_temp = 240;
+    const std::string gcode = slice({ cube(20) },
+        multifilament_config(2, {
+            { "nozzle_temperature",               std::to_string(expected_temp) + "," + std::to_string(expected_temp) },
+            { "nozzle_temperature_initial_layer", std::to_string(expected_temp) + "," + std::to_string(expected_temp) },
+            { "machine_start_gcode",              "" },
+            { "enable_prime_tower",               "0" },
+        }));
+
+    bool found_t0 = false;
+    std::string first_cmd_after_t0;
+    int first_temp_after_t0 = -1;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader& self, const GCodeReader::GCodeLine& line) {
+        const std::string cmd(line.cmd());
+        if (cmd.empty())
+            return;
+        if (!found_t0) {
+            if (cmd == "T0")
+                found_t0 = true;
+        } else {
+            first_cmd_after_t0 = cmd;
+            float s_val = 0;
+            if (line.has_value('S', s_val))
+                first_temp_after_t0 = int(s_val);
+            self.quit_parsing();
+        }
+    });
+
+    REQUIRE(found_t0);
+    REQUIRE(first_cmd_after_t0 == "M104");
+    REQUIRE(first_temp_after_t0 == expected_temp);
+}
+
+// Single-filament prints must not get an M104 after start G-code when no T command was written.
+TEST_CASE("Single-filament print does not emit M104 after start G-code", "[MultiFilament]")
+{
+    const std::string gcode = slice({ cube(20) },
+        multifilament_config(1, {
+            { "machine_start_gcode", "; START_GCODE_END\n" },
+            { "enable_prime_tower",  "0" },
+        }));
+
+    const size_t start_pos = gcode.find("; START_GCODE_END");
+    REQUIRE(start_pos != std::string::npos);
+    const size_t layer_pos = gcode.find(";LAYER_CHANGE", start_pos);
+    REQUIRE(layer_pos != std::string::npos);
+
+    const std::string between = gcode.substr(start_pos, layer_pos - start_pos);
+    CHECK(between.find("M104") == std::string::npos);
+    CHECK(between.find("M109") == std::string::npos);
+    CHECK(between.find("T0") == std::string::npos);
+}
+
+// A custom M104 in filament start G-code must be preserved after T0 and the slicer's default M104.
+TEST_CASE("Custom M104 in filament start G-code wins on a T0-only print", "[MultiFilament]")
+{
+    const int slicer_temp = 240;
+    const int custom_temp = 255;
+    const std::string gcode = slice({ cube(20) },
+        multifilament_config(2, {
+            { "nozzle_temperature",               std::to_string(slicer_temp) + "," + std::to_string(slicer_temp) },
+            { "nozzle_temperature_initial_layer", std::to_string(slicer_temp) + "," + std::to_string(slicer_temp) },
+            { "filament_start_gcode",             std::string("M104 S") + std::to_string(custom_temp) + "\n" },
+            { "machine_start_gcode",              "" },
+            { "enable_prime_tower",               "0" },
+        }));
+
+    bool found_t0 = false;
+    std::vector<int> temps_after_t0;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader& self, const GCodeReader::GCodeLine& line) {
+        const std::string cmd(line.cmd());
+        if (cmd == ";LAYER_CHANGE" || line.comment() == "LAYER_CHANGE") {
+            if (found_t0)
+                self.quit_parsing();
+            return;
+        }
+        if (!found_t0) {
+            if (cmd == "T0")
+                found_t0 = true;
+        } else if (cmd == "M104" || cmd == "M109") {
+            float s_val = 0;
+            if (line.has_value('S', s_val))
+                temps_after_t0.push_back(int(s_val));
+        }
+    });
+
+    REQUIRE(found_t0);
+    REQUIRE(temps_after_t0.size() >= 2);
+    CHECK(temps_after_t0.front() == slicer_temp);
+    CHECK(temps_after_t0.back() == custom_temp);
+}
+
 // Two filaments on a two-nozzle Marlin printer that emits its machine limits, with the second
 // filament printing the infill so that its nozzle is used.
 static DynamicPrintConfig two_nozzle_map_config(const std::string &filament_map, const std::string &physical_extruder_map = "0")
@@ -2465,99 +2636,200 @@ TEST_CASE("A physical_extruder_map entry outside the nozzle range still exports"
     }
 }
 
-// Regression for #14753: emit M104 after T0 in single-extruder MM to override firmware/CFS reset.
-TEST_CASE("Single-extruder MM emits M104 after T0 toolchange", "[MultiFilament]")
+// ---------------------------------------------------------------------------
+// Filament-slot / tool-count warning
+// ---------------------------------------------------------------------------
+namespace {
+
+DynamicPrintConfig slot_tool_warning_config(size_t tools, size_t filaments, bool semm = false)
 {
-    const int expected_temp = 240;
-    const std::string gcode = slice({ cube(20) },
-        multifilament_config(2, {
-            { "nozzle_temperature",               std::to_string(expected_temp) + "," + std::to_string(expected_temp) },
-            { "nozzle_temperature_initial_layer", std::to_string(expected_temp) + "," + std::to_string(expected_temp) },
-            { "machine_start_gcode",              "" },
-            { "enable_prime_tower",               "0" },
-        }));
-
-    bool found_t0 = false;
-    std::string first_cmd_after_t0;
-    int first_temp_after_t0 = -1;
-    GCodeReader reader;
-    reader.parse_buffer(gcode, [&](GCodeReader& self, const GCodeReader::GCodeLine& line) {
-        const std::string cmd(line.cmd());
-        if (cmd.empty())
-            return;
-        if (!found_t0) {
-            if (cmd == "T0")
-                found_t0 = true;
-        } else {
-            first_cmd_after_t0 = cmd;
-            float s_val = 0;
-            if (line.has_value('S', s_val))
-                first_temp_after_t0 = int(s_val);
-            self.quit_parsing();
-        }
+    std::string nozzle_diameters, extruder_ids, extruder_variants, printable_heights;
+    for (size_t i = 0; i < tools; ++i) {
+        const std::string sep = i ? "," : "";
+        nozzle_diameters  += sep + "0.4";
+        extruder_ids      += sep + std::to_string(i + 1);
+        extruder_variants += sep + "Direct Drive Standard";
+        printable_heights += sep + "0";
+    }
+    DynamicPrintConfig config = multifilament_config(unsigned(filaments), {
+        { "single_extruder_multi_material", semm ? "1" : "0" },
+        { "enable_prime_tower",             "0" },
+        { "layer_change_gcode",             "G92 E0\n" },
     });
-
-    REQUIRE(found_t0);
-    REQUIRE(first_cmd_after_t0 == "M104");
-    REQUIRE(first_temp_after_t0 == expected_temp);
+    config.set_deserialize_strict("nozzle_diameter", nozzle_diameters);
+    config.set_deserialize_strict("printer_extruder_id", extruder_ids);
+    config.set_deserialize_strict("printer_extruder_variant", extruder_variants);
+    config.set_deserialize_strict("extruder_printable_height", printable_heights);
+    size_flush_to_nozzles(config);
+    return config;
 }
 
-// Single-filament prints must not get an M104 after start G-code when no T command was written.
-TEST_CASE("Single-filament print does not emit M104 after start G-code", "[MultiFilament]")
+std::vector<std::vector<ConfigBase::SetDeserializeItem>> slot_tool_overrides(std::initializer_list<int> extruders)
 {
-    const std::string gcode = slice({ cube(20) },
-        multifilament_config(1, {
-            { "machine_start_gcode", "; START_GCODE_END\n" },
-            { "enable_prime_tower",  "0" },
-        }));
-
-    const size_t start_pos = gcode.find("; START_GCODE_END");
-    REQUIRE(start_pos != std::string::npos);
-    const size_t layer_pos = gcode.find(";LAYER_CHANGE", start_pos);
-    REQUIRE(layer_pos != std::string::npos);
-
-    const std::string between = gcode.substr(start_pos, layer_pos - start_pos);
-    CHECK(between.find("M104") == std::string::npos);
-    CHECK(between.find("M109") == std::string::npos);
-    CHECK(between.find("T0") == std::string::npos);
+    std::vector<std::vector<ConfigBase::SetDeserializeItem>> overrides;
+    for (int extruder : extruders)
+        overrides.push_back({ ConfigBase::SetDeserializeItem(std::string("extruder"), std::to_string(extruder)) });
+    return overrides;
 }
 
-// A custom M104 in filament start G-code must be preserved after T0 and the slicer's default M104.
-TEST_CASE("Custom M104 in filament start G-code wins on a T0-only print", "[MultiFilament]")
+void add_slot_tool_custom_change(Model &model, CustomGCode::Mode mode, int extruder)
 {
-    const int slicer_temp = 240;
-    const int custom_temp = 255;
-    const std::string gcode = slice({ cube(20) },
-        multifilament_config(2, {
-            { "nozzle_temperature",               std::to_string(slicer_temp) + "," + std::to_string(slicer_temp) },
-            { "nozzle_temperature_initial_layer", std::to_string(slicer_temp) + "," + std::to_string(slicer_temp) },
-            { "filament_start_gcode",             std::string("M104 S") + std::to_string(custom_temp) + "\n" },
-            { "machine_start_gcode",              "" },
-            { "enable_prime_tower",               "0" },
-        }));
+    CustomGCode::Info info;
+    info.mode = mode;
+    CustomGCode::Item item;
+    item.print_z  = 1.0;
+    item.type     = CustomGCode::ToolChange;
+    item.extruder = extruder;
+    info.gcodes.push_back(item);
+    model.plates_custom_gcodes[0] = info;
+}
 
-    bool found_t0 = false;
-    std::vector<int> temps_after_t0;
-    GCodeReader reader;
-    reader.parse_buffer(gcode, [&](GCodeReader& self, const GCodeReader::GCodeLine& line) {
-        const std::string cmd(line.cmd());
-        if (cmd == ";LAYER_CHANGE" || line.comment() == "LAYER_CHANGE") {
-            if (found_t0)
-                self.quit_parsing();
-            return;
-        }
-        if (!found_t0) {
-            if (cmd == "T0")
-                found_t0 = true;
-        } else if (cmd == "M104" || cmd == "M109") {
-            float s_val = 0;
-            if (line.has_value('S', s_val))
-                temps_after_t0.push_back(int(s_val));
-        }
-    });
+bool has_slot_tool_warning(const std::vector<StringObjectException> &warnings, const std::string &slot)
+{
+    for (const StringObjectException &warning : warnings) {
+        if (warning.string.find("configured tool count") == std::string::npos)
+            continue;
+        if (warning.string.find("(used: " + slot + ";") != std::string::npos ||
+            warning.string.find(" " + slot + ";") != std::string::npos)
+            return true;
+    }
+    return false;
+}
 
-    REQUIRE(found_t0);
-    REQUIRE(temps_after_t0.size() >= 2);
-    CHECK(temps_after_t0.front() == slicer_temp);
-    CHECK(temps_after_t0.back() == custom_temp);
+} // namespace
+
+TEST_CASE("Print::validate warns when used filament slots exceed the configured tool count", "[MultiFilament]")
+{
+    SECTION("an assigned slot past the tool count warns") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/3);
+        auto overrides = slot_tool_overrides({ 3 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK(has_slot_tool_warning(warnings, "3"));
+    }
+
+    SECTION("a single-tool printer warns for a second assigned slot") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/1, /*filaments=*/2);
+        auto overrides = slot_tool_overrides({ 2 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK(has_slot_tool_warning(warnings, "2"));
+    }
+
+    SECTION("single-tool multi-material does not warn") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/1, /*filaments=*/2, /*semm=*/true);
+        auto overrides = slot_tool_overrides({ 2 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK_FALSE(has_slot_tool_warning(warnings, "2"));
+    }
+
+    SECTION("single-extruder multi-material does not warn") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/3, /*semm=*/true);
+        auto overrides = slot_tool_overrides({ 3 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK_FALSE(has_slot_tool_warning(warnings, "3"));
+    }
+
+    SECTION("Bambu Lab does not warn") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/3);
+        auto overrides = slot_tool_overrides({ 3 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+        print.is_BBL_printer() = true;
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK_FALSE(has_slot_tool_warning(warnings, "3"));
+    }
+
+    SECTION("a mixed slot is expanded to its physical components") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/3);
+        config.set_deserialize_strict({
+            { "filament_is_mixed",         "0,0,1" },
+            { "filament_mixed_components", ";;1,2" },
+        });
+        auto overrides = slot_tool_overrides({ 3 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK_FALSE(has_slot_tool_warning(warnings, "3"));
+    }
+
+    SECTION("an applicable plate tool change is included") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/4);
+        auto overrides = slot_tool_overrides({ 1 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+        add_slot_tool_custom_change(model, CustomGCode::MultiAsSingle, 4);
+        print.apply(model, config);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK(has_slot_tool_warning(warnings, "4"));
+    }
+
+    SECTION("an ignored plate tool change is excluded") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/4);
+        auto overrides = slot_tool_overrides({ 1 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20) }, print, model, config, &overrides);
+        add_slot_tool_custom_change(model, CustomGCode::SingleExtruder, 4);
+        print.apply(model, config);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        CHECK(err.string.empty());
+        CHECK_FALSE(has_slot_tool_warning(warnings, "4"));
+    }
+
+    SECTION("the wipe tower filament is included") {
+        DynamicPrintConfig config = slot_tool_warning_config(/*tools=*/2, /*filaments=*/3);
+        config.set_deserialize_strict({
+            { "enable_prime_tower",  "1" },
+            { "wipe_tower_filament", "3" },
+            { "wipe_tower_x",        "150" },
+            { "wipe_tower_y",        "20" },
+        });
+        auto overrides = slot_tool_overrides({ 1, 2 });
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{ cube(20), cube(20) }, print, model, config, &overrides);
+
+        std::vector<StringObjectException> warnings;
+        const StringObjectException err = print.validate(&warnings);
+        INFO(err.string);
+        CHECK(err.string.empty());
+        CHECK(has_slot_tool_warning(warnings, "3"));
+    }
 }

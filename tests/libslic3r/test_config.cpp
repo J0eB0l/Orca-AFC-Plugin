@@ -743,6 +743,19 @@ TEST_CASE("load_from_json hands a preset's include list to the caller instead of
     CHECK(config.opt_string("machine_end_gcode") == "M84");
 }
 
+TEST_CASE("the command line has one run option and no MCP-named one", "[Config]") {
+    CHECK(cli_misc_config_def.has("run"));
+    CHECK(cli_misc_config_def.has("unrestricted_scripts"));
+    CHECK(cli_misc_config_def.has("cad"));
+    CHECK(cli_misc_config_def.has("outputdir"));
+    CHECK_FALSE(cli_misc_config_def.has("mcp_run"));
+    CHECK_FALSE(cli_misc_config_def.has("mcp_run_out"));
+    CHECK_FALSE(cli_misc_config_def.has("mcp_token"));
+    CHECK(cli_misc_config_def.has("mcp"));
+    CHECK(cli_misc_config_def.has("mcp_port"));
+    CHECK(cli_misc_config_def.has("mcp_stdio"));
+}
+
 TEST_CASE("save_to_json writes the same document to a stream as to a file", "[Config]") {
     DynamicPrintConfig config;
     config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
@@ -891,6 +904,41 @@ TEST_CASE_METHOD(PluginResolverFixture,
     const std::vector<std::string> manifest = config.option<ConfigOptionStrings>("plugins")->values;
 
     CHECK(manifest == std::vector<std::string>{"x;;slicing-pipeline"});
+}
+
+TEST_CASE("unresolved_plugin_capabilities reports exactly the values the manifest drops", "[Config][plugins]") {
+    // GUI save entry points use this query to warn before a preset loses a plugin reference, so it
+    // must match the serializer's notion of "unresolved" -- same options, same resolver calls.
+    ConfigBase::set_resolve_capability_fn([](const std::string& name, const std::string& type) {
+        return name == "offline" ? std::string() : name + ";;" + type;
+    });
+    std::unique_ptr<DynamicPrintConfig> config(DynamicPrintConfig::new_from_defaults_keys(
+        {"slicing_pipeline_plugin", "printer_agent", "plugins"}));
+    config->option<ConfigOptionStrings>("slicing_pipeline_plugin", true)->values = {"offline", "here"};
+    config->option<ConfigOptionString>("printer_agent", true)->value              = "agent";
+
+    const std::vector<UnresolvedPluginCapability> unresolved = config->unresolved_plugin_capabilities();
+    config->update_plugin_manifest();
+    const std::vector<std::string> manifest = config->option<ConfigOptionStrings>("plugins")->values;
+    ConfigBase::set_resolve_capability_fn(nullptr);
+
+    // Only the value no plugin can provide is reported; the resolved ones are not.
+    REQUIRE(unresolved.size() == 1);
+    CHECK(unresolved.front().opt_key == "slicing_pipeline_plugin");
+    CHECK(unresolved.front().capability_name == "offline");
+    // ... and the manifest holds the complementary set of references (keys() is in sorted order,
+    // so printer_agent comes first).
+    CHECK(manifest == std::vector<std::string>{"agent;;printer-connection", "here;;slicing-pipeline"});
+}
+
+TEST_CASE("unresolved_plugin_capabilities is empty without a resolver", "[Config][plugins]") {
+    // CLI/headless leaves the loaded manifest untouched when it serializes, so nothing is lost and
+    // there is nothing to prompt about.
+    ConfigBase::set_resolve_capability_fn(nullptr);
+    std::unique_ptr<DynamicPrintConfig> config(DynamicPrintConfig::new_from_defaults_keys(
+        {"slicing_pipeline_plugin", "plugins"}));
+    config->option<ConfigOptionStrings>("slicing_pipeline_plugin", true)->values = {"offline"};
+    CHECK(config->unresolved_plugin_capabilities().empty());
 }
 
 TEST_CASE("H2C/A2L-era multi-nozzle and pre-heat config keys exist", "[config]") {
@@ -1894,8 +1942,10 @@ TEST_CASE("An empty list applied by index replaces the target list", "[Config][R
     DynamicPrintConfig saved;
     saved.set_key_value("filament_ids", new ConfigOptionStrings());
     DynamicPrintConfig edited;
-    SECTION("target has entries") { edited.set_key_value("filament_ids", new ConfigOptionStrings({"GFA00"})); }
-    SECTION("target lacks the option") {}
+    const bool target_has_entries = GENERATE(false, true);
+    CAPTURE(target_has_entries);
+    if (target_has_entries)
+        edited.set_key_value("filament_ids", new ConfigOptionStrings({"GFA00"}));
 
     edited.apply_only(saved, {"filament_ids#0"});
     CHECK(edited.option<ConfigOptionStrings>("filament_ids")->values.empty());
@@ -1993,34 +2043,6 @@ TEST_CASE("The print speed table keeps a bed outline when the extruders share no
     CHECK(outline.max == Point(scaled(350.), scaled(350.)));
 }
 
-TEST_CASE("A filament's nozzle diameter is the nozzle of the toolhead it prints on", "[Config]")
-{
-    // Three toolheads with 0.4, 0.6 and 0.8 nozzles, fed by a filament switcher; filament 1 sits on
-    // a lane of toolhead 3, filament 2's lane toolhead is unknown and the manual map puts it on toolhead 2.
-    PrintConfig config;
-    config.nozzle_diameter.values              = {0.4, 0.6, 0.8};
-    config.multi_extruder_multi_material.value = true;
-    config.filament_toolhead.values            = {2, -1, -1};
-    config.filament_map.values                 = {1, 2, 1};
-    config.filament_map_mode.value             = fmmManual;
-
-    CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
-    CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
-    CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
-
-    SECTION("in the automatic map mode filament n prints on extruder n unless its lane names a toolhead")
-    {
-        config.filament_map_mode.value = fmmAutoForFlush;
-        CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
-        CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
-    }
-    SECTION("without a filament switcher filament n is extruder n")
-    {
-        config.multi_extruder_multi_material.value = false;
-        CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
-    }
-}
-
 static ConfigOptionInts make_pem(std::vector<int> v) {
     ConfigOptionInts o;
     o.values = std::move(v);
@@ -2066,4 +2088,32 @@ TEST_CASE("effective_physical_extruder_map - result is always one entry per extr
 TEST_CASE("effective_physical_extruder_map - degenerate nozzle count still yields a usable map", "[Config][PhysicalExtruderMap]") {
     // Never hand back an empty map: several consumers index it as a raw vector.
     REQUIRE(effective_physical_extruder_map(nullptr, 0).values == std::vector<int>{0});
+}
+
+TEST_CASE("A filament's nozzle diameter is the nozzle of the toolhead it prints on", "[Config]")
+{
+    // Three toolheads with 0.4, 0.6 and 0.8 nozzles, fed by a filament switcher; filament 1 sits on
+    // a lane of toolhead 3, filament 2's lane toolhead is unknown and the manual map puts it on toolhead 2.
+    PrintConfig config;
+    config.nozzle_diameter.values              = {0.4, 0.6, 0.8};
+    config.multi_extruder_multi_material.value = true;
+    config.filament_toolhead.values            = {2, -1, -1};
+    config.filament_map.values                 = {1, 2, 1};
+    config.filament_map_mode.value             = fmmManual;
+
+    CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
+    CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
+    CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
+
+    SECTION("in the automatic map mode filament n prints on extruder n unless its lane names a toolhead")
+    {
+        config.filament_map_mode.value = fmmAutoForFlush;
+        CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
+        CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
+    }
+    SECTION("without a filament switcher filament n is extruder n")
+    {
+        config.multi_extruder_multi_material.value = false;
+        CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
+    }
 }
