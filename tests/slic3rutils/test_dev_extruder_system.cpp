@@ -15,6 +15,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <vector>
 
 #include <wx/timer.h>
@@ -62,5 +63,5 @@ TEST_CASE("An extruder status with filam_bak keeps its backup slots", "[DevExtde
 
     const std::vector<DevExtder>& extruders = obj.GetExtderSystem()->GetExtruders();
     REQUIRE(extruders.size() == 1);
-    CHECK(extruders[0].GetFilamBackup() == std::vector<int>{1, 2});
+    CHECK(extruders[0].GetFilamBackup() == std::vector<uint64_t>{1, 2});
 }
