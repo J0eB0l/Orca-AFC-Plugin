@@ -9,7 +9,7 @@ orca = fake_orca.orca
 
 START = r"G28\nPRINT_START BED=[bed_temperature_initial_layer_single] ; heat\nG1 Z5"
 PRINTER = {
-    "afc_enabled": "1", "afc_settings_check": "1",
+    "afc_enabled": "1",
     "enable_filament_ramming": "1", "high_current_on_filament_swap": "0",
     "cooling_tube_retraction": "91.5", "cooling_tube_length": "0", "parking_pos_retraction": "92",
     "extra_loading_move": "-2",
@@ -95,16 +95,20 @@ class OffersTest(unittest.TestCase):
         self.click(0)
         self.assertEqual(orca.commits, [("printer", "U1", {"machine_max_speed_x": "300,300"})])
 
-    def test_off_when_the_printer_says_so(self):
-        for key in ("afc_enabled", "afc_settings_check"):
-            self.bundle.printer.values[key] = "0"
-            self.offers.check(self.bundle)
-            self.offers.check_limits(self.bundle, {"max_velocity": 300.0})
-            self.bundle.printer.values[key] = "1"
+    def test_off_without_afc(self):
+        self.bundle.printer.values["afc_enabled"] = "0"
+        self.offers.check(self.bundle)
+        self.offers.check_limits(self.bundle, {"max_velocity": 300.0})
+        self.assertEqual(orca.notifications, [])
+
+    def test_off_with_the_switch_off(self):
+        fake_orca.afc_settings(self, suggest_settings=False)
+        self.offers.check(self.bundle)
+        self.offers.check_limits(self.bundle, {"max_velocity": 300.0})
         self.assertEqual(orca.notifications, [])
 
     def test_on_where_orcaslicer_has_no_afc_settings(self):
-        del self.bundle.printer.values["afc_enabled"], self.bundle.printer.values["afc_settings_check"]
+        del self.bundle.printer.values["afc_enabled"]
         self.offers.check(self.bundle)
         self.assertEqual(len(orca.notifications), 2)
 

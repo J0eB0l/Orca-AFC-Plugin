@@ -19,8 +19,15 @@ class BambuIdsTest(unittest.TestCase):
         self.assertEqual(bambu_ids.to_orca("GFA00"), "OFoiVqVM")
         self.assertEqual(bambu_ids.to_orca("GFA01"), "")
 
+    def test_own_copy_without_orcaslicers(self):
+        self.assertGreater(bambu_ids.load(""), 0)
+        self.assertEqual(bambu_ids.to_orca("GFA00"), "OFoiVqVM")
+        bambu_ids.set_map({})
+        self.assertGreater(bambu_ids.load("/nonexistent"), 0)
+        self.assertEqual(bambu_ids.to_orca("GFA00"), "OFoiVqVM")
+
     def test_no_file_translates_nothing(self):
-        self.assertEqual(bambu_ids.load("/nonexistent"), 0)
+        self.assertEqual(bambu_ids.load("/nonexistent", own_copy="/nonexistent/x.json"), 0)
         self.assertEqual(bambu_ids.to_orca("GFA00"), "")
 
     def test_is_bambu(self):

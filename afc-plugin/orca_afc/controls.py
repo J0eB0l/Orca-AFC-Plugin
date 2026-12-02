@@ -267,7 +267,7 @@ def filament_setting_gcode(snapshot: Snapshot, lane: Lane, request: dict, filame
                            info: tuple | None = None) -> list:
     """The tray edit popup's color and material for the lane, where they differ
     from what AFC has, and with `filament_ids` (AFC's lanes carry a filament
-    id, and the printer's "Match and save filament IDs" is ticked) the picked
+    id, and "Match and save filament IDs" is on) the picked
     preset's filament id, which AFC keeps with the spool and sends back in
     lane_data. A reset (no tray_info_idx) drops the id of a lane with no
     Spoolman spool; a spool's own id comes from Spoolman.

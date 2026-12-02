@@ -241,12 +241,12 @@ class FilamentIdTest(unittest.TestCase):
         self.assertEqual(presets.match(spool, candidates, ids, work_out=False), "OFterra1")
         self.assertEqual(presets.best(spool, candidates, ids, work_out=False), "Polymaker PolyTerra PLA")
 
-    def test_works_out_ids_only_when_the_printer_has_the_box_ticked(self):
+    def test_works_out_ids_only_with_the_switch_on(self):
         Preset = fake_orca.Preset
-        self.assertEqual([presets.works_out_ids(p) for p in (
-            None, Preset({}), Preset({"afc_filament_ids": "0"}), Preset({"afc_filament_ids": "1"}),
-            Preset({"afc_filament_ids": True}), Preset({"afc_filament_ids": ["1"]}))],
-            [False, False, False, True, True, True])
+        fake_orca.afc_settings(self)
+        self.assertEqual([presets.works_out_ids(p) for p in (None, Preset({}))], [False, False])
+        fake_orca.afc_settings(self, filament_ids=True)
+        self.assertEqual([presets.works_out_ids(p) for p in (None, Preset({}))], [False, True])
 
     def test_product_id_needs_the_vendor_and_product(self):
         generic = self.write(os.path.join(self.system, "V", "filament", "Generic PLA.json"), {"filament_id": "OFDSrzZ8"})

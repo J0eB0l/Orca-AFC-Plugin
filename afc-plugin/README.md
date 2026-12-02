@@ -11,7 +11,13 @@ you can:
   empty or holds another material or color;
 - load, unload and eject a lane (only while the printer is idle);
 - start and stop drying on an ACE, ACE 2 Pro, AMS 2 Pro or AMS HT;
-- see each spool's flow K, which AFC autocal saves in Spoolman.
+- see each spool's flow K, which AFC autocal saves in Spoolman;
+- turn the plugin's own switches on and off on the **Settings** sheet, for every
+  AFC printer: **Suggest AFC's settings** (on by default), the notifications
+  that offer the settings AFC needs, preheating on a toolchanger and Klipper's
+  motion limits, and **Match and save filament IDs** (off by default, see
+  [Printer agent](#printer-agent)). Each starts from the AFC build's printer
+  setting of the same name in your printer presets, where you had one.
 
 It talks to Moonraker over HTTP. A lane move that outlasts a web proxy's wait
 (nginx in front of Moonraker gives up after 60 s) keeps running on the printer
@@ -76,7 +82,11 @@ unticked one is left alone without being asked.
 2. In OrcaSlicer, open **File > Plugins** and choose **Install plugin**, then pick
    `orca_afc.whl`.
 3. Turn the AFC plugin on if it is not on already. OrcaSlicer asks once whether it may
-   start a thread; allow it, since the tab reads the printer from that thread.
+   start a thread, reach GitHub and each AFC printer, and read the project file
+   a print sends; allow it, since the tab reads the printer from that thread and
+   the print dialog sends prints through the plugin. A printer set up for AFC
+   after OrcaSlicer started is asked about at its first use, and at the next start
+   with the others.
 
 Installing a newer `orca_afc.whl` replaces the old one. Keep the file name as it
 is: OrcaSlicer names the plugin after the file.
@@ -167,7 +177,7 @@ Then:
   A lane AFC holds an OrcaSlicer filament ID for (the `orca_filament_id` field of
   its spool's Spoolman filament, or `SET_FILAMENT_INFO LANE=<lane>
   FILAMENT_ID=<id>`) takes the preset with that ID. With **Match and save
-  filament IDs** ticked in the printer settings' AFC group (off by default),
+  filament IDs** on in the AFC tab's **Settings** (off by default),
   sync also works the ID out for a spool that has none, from its vendor and
   name, and saves it: on every Spoolman filament that lacks one, as its
   `orca_filament_id`, and the preset picked in a tray's edit popup goes to AFC

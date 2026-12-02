@@ -83,6 +83,9 @@
 
   const handlers = [];
 
+  // The plugin's switches (settings.py).
+  const prefs = { suggest_settings: true, filament_ids: true };
+
   // Spoolman filaments and the OrcaSlicer ids they have or would get.
   const fidRows = [
     { filament: 3, name: 'Polymaker PolyLite PLA', material: 'PLA', filament_id: 'OF5CgdDq', preset: 'Polymaker PolyLite PLA @System', state: 'fill' },
@@ -166,7 +169,12 @@
           return reply(msg.afc_id, true, '', state(false));
         }
         case 'filament_id_plan':
-          return reply(msg.afc_id, true, '', { rows: fidRows, saving: true });
+          return reply(msg.afc_id, true, '', { rows: fidRows, saving: prefs.filament_ids });
+        case 'get_settings':
+          return reply(msg.afc_id, true, '', Object.assign({}, prefs));
+        case 'set_settings':
+          Object.assign(prefs, msg.params || {});
+          return reply(msg.afc_id, true, '', Object.assign({}, prefs));
         default:
           return reply(msg.afc_id, true, '', {});
       }

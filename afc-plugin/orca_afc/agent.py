@@ -175,9 +175,9 @@ def is_afc_preset(preset) -> bool:
 
 
 def filament_id_printers(bundle) -> set:
-    """The dev ids of the printers whose preset has "Match and save filament
-    IDs" ticked (presets.works_out_ids()). The selected preset decides for
-    its printer, else the first preset of the printer. UI thread."""
+    """The dev ids of the printers that work out filament ids: every printer
+    with a preset while "Match and save filament IDs" is on in the AFC tab's
+    settings (presets.works_out_ids()). UI thread."""
     out, seen = set(), set()
     printers = bundle.printers if bundle is not None else None
     listed = [printers.preset(i) for i in range(printers.size())] if printers is not None else []
@@ -924,7 +924,7 @@ else:
             self._presets_due = 0.0
             # (material, sub type, vendor, product, filament id, Bambu id, ids worked out) -> (filament id, base, product id)
             self._match = {}
-            self._id_printers = set() # dev ids whose preset has "Match and save filament IDs" ticked (filament_id_printers())
+            self._id_printers = set() # dev ids that work out filament ids (filament_id_printers())
             self._bambu_map = False   # bambu_ids has OrcaSlicer's map of Bambu's filament ids
             self._ids = presets.FilamentIds()
             self._spoolman = Worker("AFC printer agent Spoolman")  # saves filament ids, off the poll thread
@@ -1067,9 +1067,10 @@ else:
                 self._read_presets(bundle)
             if not self._bambu_map:
                 try:
-                    self._bambu_map = bambu_ids.load(str(orca.host.app_info().get("resources_dir") or "")) > 0
-                except Exception:  # an OrcaSlicer without resources_dir: Bambu tags stay untranslated
-                    self._bambu_map = False
+                    resources = str(orca.host.app_info().get("resources_dir") or "")
+                except Exception:  # an OrcaSlicer that does not say: the plugin's own copy
+                    resources = ""
+                self._bambu_map = bambu_ids.load(resources) > 0
             with self._lock:
                 # Read again on the first poll: OrcaSlicer may connect before it has
                 # marked which presets fit a printer it is switching to.
@@ -1831,8 +1832,8 @@ else:
                         lane.flow_k = k
 
         def _works_out_ids(self, printer: _Printer) -> bool:
-            """Whether the printer's preset has "Match and save filament IDs"
-            ticked: the plugin then works out a filament id for each spool from
+            """Whether "Match and save filament IDs" is on for the printer: the
+            plugin then works out a filament id for each spool from
             its vendor and name and saves it to Spoolman and AFC. Off, only an
             id AFC already holds for a lane picks its preset."""
             with self._lock:
@@ -1879,7 +1880,7 @@ else:
             return ids, extras
 
         def _fill_filament_ids(self, printer: _Printer) -> None:
-            """On a sync of a printer with "Match and save filament IDs" ticked,
+            """On a sync while "Match and save filament IDs" is on,
             gives every Spoolman filament with no id the one a spool of it would
             get (AFCManager.fill_filament_ids()), shelf spools too, so a spool is
             matched exactly from its first load. Ids already there stay; after
@@ -2195,7 +2196,7 @@ else:
             preset picked for it until it gets another spool (in AFC too, as
             its vendor and filament name where AFC has SET_FILAMENT_INFO, and
             as its filament id where AFC's lanes carry one and the printer's
-            "Match and save filament IDs" is ticked). A reset (no filament)
+            "Match and save filament IDs" is on). A reset (no filament)
             drops the pick."""
             lane = controls.lane_of(printer.snapshot, self._layout(printer).tool(job.get("ams_id"), job.get("slot_id")))
             if lane is None:

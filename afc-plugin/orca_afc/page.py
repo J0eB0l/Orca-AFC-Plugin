@@ -10,7 +10,7 @@ from pathlib import Path
 import orca
 
 from . import manager as afc_manager
-from . import presets, protocol, worker
+from . import presets, protocol, settings, worker
 from .connection import printer_connection
 from .moonraker import Moonraker
 from .protocol import AFCError
@@ -41,6 +41,7 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
         self.manager = afc_manager.shared()
         self.worker = worker.shared()
         self.ids = presets.FilamentIds()  # the filament ids of OrcaSlicer's presets, read once each
+        settings.attach(self)  # the plugin's own switches live in this tab's config
 
     def get_name(self):
         return "AFC"
@@ -52,9 +53,10 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
         return page_html("panel")
 
     def get_default_config(self):
-        return {"printer_url": "", "api_key": ""}
+        return dict({"printer_url": "", "api_key": ""}, **settings.DEFAULTS)
 
     def on_unload(self):
+        settings.attach(None)
         self.worker.stop()
 
     # Called on the UI thread. Presets are read here; the work goes to the worker.
@@ -102,8 +104,15 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
             rows, error = manager.filament_id_plan(client, list(candidates), self.ids, spoolman)
             if error:
                 raise AFCError(error)
-            # `saving`: the printer's "Match and save filament IDs" is ticked, so a sync writes the missing ids.
+            # `saving`: "Match and save filament IDs" is on, so a sync writes the missing ids.
             return {"rows": rows, "saving": saving}
+        if cmd == "get_settings":
+            return settings.current()
+        if cmd == "set_settings":
+            try:
+                return settings.save(params)
+            except RuntimeError as error:
+                raise AFCError(str(error))
         if cmd == "get_state":
             error = manager.refresh(client) if client and params.get("refresh", True) else ""
             return manager.state(printer, hint, error)

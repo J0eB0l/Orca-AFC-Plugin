@@ -31,7 +31,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from . import bambu_ids, opc
+from . import bambu_ids, opc, settings
 from .protocol import Lane, material_key
 
 # What OrcaSlicer's sync reads as "a filament it does not know": it then
@@ -85,11 +85,11 @@ def _first(value) -> str:
 
 
 def works_out_ids(preset) -> bool:
-    """Whether a printer preset has "Match and save filament IDs" ticked
-    (afc_filament_ids): the plugin then works out a filament id for each of
-    the printer's spools from its vendor and name and saves it to Spoolman and
-    AFC. No preset, or an OrcaSlicer without the setting, counts as off."""
-    return preset is not None and _first(preset.config_value("afc_filament_ids")).lower() in ("true", "1")
+    """Whether "Match and save filament IDs" is on in the AFC tab's settings
+    (settings.py) for a printer preset: the plugin then works out a filament
+    id for each of the printer's spools from its vendor and name and saves it
+    to Spoolman and AFC. No preset counts as off."""
+    return preset is not None and settings.get("filament_ids")
 
 
 def _base(filaments, preset):
@@ -523,7 +523,7 @@ def best(lane: Lane, candidates: list, ids: FilamentIds | None = None, work_out:
 def match(lane: Lane, candidates: list, ids: FilamentIds, work_out: bool = True) -> str:
     """The filament id the sync should pick for a loaded lane: the id AFC
     holds for it when a preset carries it, else, with `work_out` (the
-    printer's "Match and save filament IDs"), the one product_id() reads from
+    "Match and save filament IDs" switch), the one product_id() reads from
     its vendor and name, else the best scored preset's, else the generic
     one's, else UNKNOWN_FILAMENT_ID so the sync still falls back on the
     material."""

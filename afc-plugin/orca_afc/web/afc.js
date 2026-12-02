@@ -297,7 +297,9 @@
 
   let runoutOpen = false;    // panel: the infinite spool sheet is open
   let fidOpen = false;       // panel: the filament ids sheet is open
-  let fidSaving = false;     // the printer's "Match and save filament IDs" is ticked
+  let fidSaving = false;     // "Match and save filament IDs" is on
+  let setOpen = false;       // panel: the settings sheet is open
+  let prefs = null;          // the plugin's switches (get_settings), null while they are read
   let fidRows = null;        // its Spoolman filaments, null while they are read
   let stateJson = '';         // `state` as last drawn, to skip redrawing an unchanged poll
 
@@ -363,12 +365,14 @@
       'Infinite spool' + (linked ? '<span class="count">' + linked + '</span>' : '') + '</button>';
     const fidBtn = afc.spoolman ? '<button class="btn' + (fidOpen ? ' on' : '') + '" id="fid" title="The OrcaSlicer filament ID each Spoolman filament has, or would get">' +
       'Filament IDs</button>' : '';
-    let html = bar('AFC ' + esc(afc.version || '') + (afc.spoolman ? ' · Spoolman' : ''), stats + fidBtn + runoutBtn);
+    const setBtn = '<button class="btn' + (setOpen ? ' on' : '') + '" id="settings" title="The AFC plugin\'s switches, for every AFC printer">Settings</button>';
+    let html = bar('AFC ' + esc(afc.version || '') + (afc.spoolman ? ' · Spoolman' : ''), stats + fidBtn + runoutBtn + setBtn);
     html += '<div class="main"><div class="scroll" id="scroll">' + headsStrip(afc);
     for (const unit of units) html += unitCard(unit);
     html += '</div>';
     if (runoutOpen) html += runoutSheet();
     else if (fidOpen) html += fidSheet();
+    else if (setOpen) html += settingsSheet();
     else if (selected && laneByName(selected)) html += editor(laneByName(selected));
     html += '</div>';
     const dryOpen = dryUnit && unitByName(dryUnit) && unitByName(dryUnit).dryer;
@@ -380,14 +384,17 @@
     }
     if (dryOpen) bindDry(unitByName(dryUnit));
     for (const el of document.querySelectorAll('.lane[data-lane]')) {
-      el.onclick = () => { selected = el.dataset.lane === selected ? null : el.dataset.lane; editorDirty = false; dryUnit = null; runoutOpen = false; fidOpen = false; render(); };
+      el.onclick = () => { selected = el.dataset.lane === selected ? null : el.dataset.lane; editorDirty = false; dryUnit = null; runoutOpen = false; fidOpen = false; setOpen = false; render(); };
     }
     const ro = document.getElementById('runout');
-    if (ro) ro.onclick = () => { runoutOpen = !runoutOpen; fidOpen = false; selected = null; dryUnit = null; render(); };
+    if (ro) ro.onclick = () => { runoutOpen = !runoutOpen; fidOpen = false; setOpen = false; selected = null; dryUnit = null; render(); };
     const fid = document.getElementById('fid');
-    if (fid) fid.onclick = () => { fidOpen = !fidOpen; runoutOpen = false; selected = null; dryUnit = null; if (fidOpen) readFilamentIds(); render(); };
+    if (fid) fid.onclick = () => { fidOpen = !fidOpen; runoutOpen = false; setOpen = false; selected = null; dryUnit = null; if (fidOpen) readFilamentIds(); render(); };
+    const set = document.getElementById('settings');
+    if (set) set.onclick = () => { setOpen = !setOpen; runoutOpen = false; fidOpen = false; selected = null; dryUnit = null; if (setOpen) readSettings(); render(); };
     if (runoutOpen) bindRunout();
     else if (fidOpen) bindFid();
+    else if (setOpen) bindSettings();
     else if (selected) bindEditor(laneByName(selected));
   }
 
@@ -442,7 +449,7 @@
     let html = '<div class="drawer wide" id="drawer"><div class="sheet-head"><span class="logo">' + icon('afc') + '</span>' +
       '<div class="grow"><h2>Filament IDs</h2><span class="hint">OrcaSlicer picks a spool\'s preset by the filament ID in the orca_filament_id field of its Spoolman filament, which AFC hands on with the lane. ' +
       (fidSaving ? 'Each filament sync gives every filament with no ID the ID of its vendor\'s system preset for the product its name holds; a name that is only a color gets the vendor\'s plain preset, and a filament no system preset is gets the ID of its own preset. IDs already there stay.'
-        : 'Nothing is written while "Match and save filament IDs" is off in the printer\'s AFC settings: an ID already there is used, and this list shows the ID each other filament would get with it on.') + '</span></div>' +
+        : 'Nothing is written while "Match and save filament IDs" is off in Settings: an ID already there is used, and this list shows the ID each other filament would get with it on.') + '</span></div>' +
       '<button class="btn icon ghost" id="close" title="Close">' + icon('close') + '</button></div><div class="sheet-body">';
     if (fidRows === null) html += '<div class="hint">Reading Spoolman…</div>';
     else if (!rows.length) html += '<div class="hint">Spoolman has no filaments.</div>';
@@ -456,6 +463,41 @@
     }
     html += '</div></div>';
     return html;
+  }
+
+  async function readSettings() {
+    prefs = null;
+    try {
+      prefs = await call('get_settings');
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (setOpen) render();
+  }
+
+  function settingsSheet() {
+    const row = (key, label, hint) => '<div class="backup"><label class="switch"><input type="checkbox" data-pref="' + key + '"' +
+      (prefs && prefs[key] ? ' checked' : '') + (prefs ? '' : ' disabled') + '> ' + label + '</label><span class="hint">' + hint + '</span></div>';
+    return '<div class="drawer wide" id="drawer"><div class="sheet-head"><span class="logo">' + icon('afc') + '</span>' +
+      '<div class="grow"><h2>Settings</h2><span class="hint">For every AFC printer.</span></div>' +
+      '<button class="btn icon ghost" id="close" title="Close">' + icon('close') + '</button></div><div class="sheet-body">' +
+      row('suggest_settings', 'Suggest AFC\'s settings', 'Once a session, a notification offers the settings AFC needs, preheating on a toolchanger, and Klipper\'s motion limits, where a printer\'s presets differ. Nothing changes until you click it.') +
+      row('filament_ids', 'Match and save filament IDs', 'Each filament sync gives every Spoolman filament with no filament ID the ID of the preset its vendor and name match, and saves it to Spoolman and AFC, so OrcaSlicer picks each spool\'s preset by that ID. Needs Spoolman.') +
+      '</div></div>';
+  }
+
+  function bindSettings() {
+    document.getElementById('close').onclick = () => { setOpen = false; render(); };
+    for (const el of document.querySelectorAll('input[data-pref]')) {
+      el.onchange = async () => {
+        try {
+          prefs = await call('set_settings', { [el.dataset.pref]: el.checked });
+        } catch (e) {
+          toast(e.message, true);
+        }
+        render();
+      };
+    }
   }
 
   function bindFid() {

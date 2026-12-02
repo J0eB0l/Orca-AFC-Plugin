@@ -1,9 +1,9 @@
 """What the plugin asks OrcaSlicer for while it loads (orca.request_permissions),
 so one prompt at startup covers its threads, GitHub (the Update page's AFC
-versions) and the Moonraker of each printer preset that uses the AFC agent,
-instead of a prompt the first time each is used. OrcaSlicer refuses a use it
-has not been asked for while that prompt is open, which a first print or sync
-would hit.
+versions), the Moonraker of each printer preset that uses the AFC agent and
+reading the project file a print sends, instead of a prompt the first time
+each is used. OrcaSlicer refuses a use it has not been asked for while that
+prompt is open, which a first print or sync would hit.
 
 The printer presets come from their files in OrcaSlicer's user folder:
 OrcaSlicer loads plugins on a worker while it loads its presets, so its preset
@@ -13,6 +13,7 @@ is first reached, and kept from then on."""
 from __future__ import annotations
 
 import json
+import os
 import urllib.parse
 from pathlib import Path
 
@@ -43,9 +44,12 @@ def _host(print_host: str) -> str:
     return "%s://%s" % (url.scheme, host)
 
 
-def printer_hosts(folder) -> list:
-    """scheme://host of each user printer preset in `folder` (OrcaSlicer's data
-    folder) whose printer agent is AFC, following inherits between user presets."""
+def afc_printers(folder) -> list:
+    """A lookup per user printer preset in `folder` (OrcaSlicer's data folder)
+    that prints through the AFC agent: AFC picked as its printer agent, or the
+    AFC box ticked with no agent picked, as agent.uses_agent() decides. Each
+    lookup gives a setting's value, following inherits between user presets,
+    None when no user preset in the chain sets it."""
     presets = {}
     for path in sorted(Path(folder, "user").glob("*/machine/*.json")) if folder else ():
         try:
@@ -55,24 +59,52 @@ def printer_hosts(folder) -> list:
         if isinstance(values, dict):
             presets.setdefault(str(values.get("name") or path.stem), values)
 
-    def value(values, key):
-        for _ in range(_INHERITS_MAX):
-            if key in values:
-                found = values[key]
-                return found[0] if isinstance(found, list) and found else found
-            values = presets.get(str(values.get("inherits") or ""))
-            if values is None:
-                return None
-        return None
+    def lookup(values):
+        def value(key):
+            chain = values
+            for _ in range(_INHERITS_MAX):
+                if key in chain:
+                    found = chain[key]
+                    return found[0] if isinstance(found, list) and found else found
+                chain = presets.get(str(chain.get("inherits") or ""))
+                if chain is None:
+                    return None
+            return None
+        return value
 
-    hosts = []
+    out = []
     for values in presets.values():
-        if value(values, "printer_agent") != AGENT_ID:
-            continue
-        host = _host(str(value(values, "print_host") or ""))
+        value = lookup(values)
+        agent = str(value("printer_agent") or "")
+        if agent == AGENT_ID if agent else str(value("afc_enabled") or "").lower() in ("1", "true"):
+            out.append(value)
+    return out
+
+
+def printer_hosts(folder) -> list:
+    """scheme://host of each AFC printer preset in `folder` (afc_printers())."""
+    hosts = []
+    for value in afc_printers(folder):
+        host = _host(str(value("print_host") or ""))
         if host and host not in hosts:
             hosts.append(host)
     return hosts
+
+
+def model_folder(environ=os.environ, windows: bool = os.name == "nt", uid=None) -> str:
+    """The folder OrcaSlicer writes the project a print sends to, which the
+    AFC agent reads to send it on: orcaslicer_model in OrcaSlicer's temporary
+    folder. That is wxWidgets' temporary folder (TMPDIR, TMP or TEMP, else the
+    system's), in a folder per user outside Windows (OrcaSlicer.cpp,
+    per_user_temp_dir()). Worked out by hand, as tempfile.gettempdir() writes a
+    test file, which OrcaSlicer would ask about."""
+    base = environ.get("TMPDIR") or environ.get("TMP") or environ.get("TEMP")
+    if not base:
+        base = os.path.join(environ.get("USERPROFILE") or "C:\\", "AppData", "Local", "Temp") if windows else "/tmp"
+    base = base.rstrip("/\\") or base
+    if not windows:
+        base = os.path.join(base, "orcaslicer_%d" % (os.getuid() if uid is None else uid))
+    return os.path.join(base, "orcaslicer_model")
 
 
 def declare(request, folder=None) -> None:
@@ -81,4 +113,4 @@ def declare(request, folder=None) -> None:
     if request is None:
         return
     folder = data_dir() if folder is None else folder
-    request(threading=True, network=[GITHUB] + printer_hosts(folder))
+    request(threading=True, network=[GITHUB] + printer_hosts(folder), fs_read=[os.path.join(model_folder(), "*")])

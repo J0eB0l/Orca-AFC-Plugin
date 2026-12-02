@@ -81,7 +81,8 @@ class AFCPageTest(unittest.TestCase):
         self.assertEqual(self.page.get_name(), "AFC")
         self.assertTrue(self.page.get_icon().endswith("afc.svg"))
         self.assertIn("<style>", self.page.get_ui())
-        self.assertEqual(self.page.get_default_config(), {"printer_url": "", "api_key": ""})
+        self.assertEqual(self.page.get_default_config(),
+                         {"printer_url": "", "api_key": "", "suggest_settings": True, "filament_ids": False})
 
     def test_get_state(self):
         answer = self.ask("get_state", afc_id=7)
@@ -96,10 +97,17 @@ class AFCPageTest(unittest.TestCase):
         self.assertEqual([(r["filament"], r["state"]) for r in answer["data"]["rows"]], [(5, "none")])
         self.assertFalse(answer["data"]["saving"])  # "Match and save filament IDs" is off by default
 
-    def test_filament_id_plan_says_ids_are_saved_with_the_box_ticked(self):
-        orca.bundle.printer["afc_filament_ids"] = "1"
+    def test_filament_id_plan_says_ids_are_saved_with_the_switch_on(self):
+        self.assertEqual(self.ask("set_settings", {"filament_ids": True})["data"],
+                         {"suggest_settings": True, "filament_ids": True})
         self.fake.filaments = []
         self.assertTrue(self.ask("filament_id_plan")["data"]["saving"])
+
+    def test_settings_live_in_the_tab_config(self):
+        self.assertEqual(self.ask("get_settings")["data"], {"suggest_settings": True, "filament_ids": False})
+        self.ask("set_settings", {"suggest_settings": False, "other": 1})
+        self.assertEqual(json.loads(self.page.get_config()), {"suggest_settings": False, "filament_ids": False})
+        self.assertEqual(self.ask("get_settings")["data"], {"suggest_settings": False, "filament_ids": False})
 
     def test_lane_action(self):
         self.ask("get_state")

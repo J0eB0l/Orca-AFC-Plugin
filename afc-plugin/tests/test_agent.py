@@ -150,8 +150,9 @@ class Case(unittest.TestCase):
         self.calls.wait_for(lambda e: e[0] == "printer_connected")
 
     def save_ids(self):
-        """Ticks "Match and save filament IDs" in the printer preset that prints to the fake."""
-        orca.bundle.printer.values.update({"print_host": self.fake.url, "afc_filament_ids": True})
+        """Turns "Match and save filament IDs" on, for the printer preset that prints to the fake."""
+        fake_orca.afc_settings(self, filament_ids=True)
+        orca.bundle.printer.values.update({"print_host": self.fake.url})
 
     def send(self, payload):
         return self.agent.send_message_to_printer(self.dev_id, json.dumps(payload), 0, 0)

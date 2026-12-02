@@ -23,6 +23,17 @@ class PythonPluginBase:
         return True
 
 
+def afc_settings(test, **values):
+    """Holds the AFC plugin's switches (settings.py) as the AFC tab's config
+    does, for the rest of `test`."""
+    from orca_afc import settings
+    capability = PythonPluginBase()
+    capability.save_config(json.dumps(values))
+    settings.attach(capability)
+    test.addCleanup(settings.attach, None)
+    return capability
+
+
 class PagesPluginCapabilityBase(PythonPluginBase):
     def __init__(self):
         super().__init__()

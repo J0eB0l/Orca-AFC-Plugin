@@ -16,7 +16,8 @@ preset in a plater notification, for one click to apply:
 A click applies the change through OrcaSlicer's preset API, as an unsaved
 edit of the printer (or process) preset, the same as editing it by hand.
 A printer whose macros handle these itself keeps its settings by not
-clicking; the printer preset's "afc_settings_check" turns the offers off.
+clicking; "Suggest AFC's settings" in the AFC tab's settings (settings.py)
+turns the offers off.
 
 The offers are worked out on OrcaSlicer's UI thread, where presets are
 read; the API call runs on a plugin thread, as the API blocks its caller
@@ -30,7 +31,7 @@ import threading
 
 import orca
 
-from . import presets
+from . import presets, settings
 
 AFC_OFF = ("enable_filament_ramming", "high_current_on_filament_swap")
 AFC_ZERO = ("cooling_tube_retraction", "cooling_tube_length", "parking_pos_retraction", "extra_loading_move")
@@ -171,11 +172,10 @@ class Offers:
 
     @staticmethod
     def _wanted(printer) -> bool:
-        """An AFC printer with the offers on. A printer setting OrcaSlicer
-        lacks (an OrcaSlicer without AFC's own settings) counts as on, as the
-        AFC agent serving the printer says it has AFC."""
-        get = _getter(printer)
-        return get("afc_enabled") != "0" and get("afc_settings_check") != "0"
+        """An AFC printer, with the offers on. A printer setting OrcaSlicer
+        lacks (an OrcaSlicer without the AFC box) counts as AFC, as the AFC
+        agent serving the printer says it has AFC."""
+        return _getter(printer)("afc_enabled") != "0" and settings.get("suggest_settings")
 
     def check(self, bundle) -> None:
         """Offer AFC's settings, and preheating on a toolchanger, for the
