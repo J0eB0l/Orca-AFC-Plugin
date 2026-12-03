@@ -985,7 +985,9 @@ else:
             board.attach(self)
 
         def get_name(self):
-            return "AFC printer agent"
+            # The agent id: a printer preset stores it in printer_agent, and OrcaSlicer 2.6 finds the
+            # plugin for a saved preset by capability name, so any other name warns on every save.
+            return AGENT_ID
 
         def get_default_config(self):
             return {}

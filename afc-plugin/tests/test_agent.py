@@ -221,6 +221,7 @@ class ConnectTest(Case):
         from orca_afc import __version__
         info = self.agent.get_agent_info()
         self.assertEqual((info.id, info.version), ("afc", __version__))
+        self.assertEqual(self.agent.get_name(), info.id)  # how a saved preset finds the plugin
         self.assertEqual(self.agent.get_filament_sync_mode(), "Subscription")
 
 
