@@ -158,6 +158,8 @@ id. Off, an id AFC already holds still picks its preset, and the plugin saves no
 Bambu's filament limits are its firmware's, so a printer agent's printer is not held to them: the print
 dialog sends a project with as many filaments as it holds (64), where a Bambu printer takes 16, 20 or 32,
 and a filament sync that merges into the project's filaments adds up to 64 instead of 16.
+The send dialogs take a name of the form `folder/name` for such a printer, and the agent stores the file in
+that folder of its storage.
 
 The Storage page keeps one implementation for both kinds of printer: `PrinterFileSystem` speaks a Bambu
 printer's file protocol, and for a Moonraker printer `MoonrakerFileTunnel` answers that protocol from

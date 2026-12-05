@@ -5,6 +5,8 @@
 #include "libslic3r/Thread.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
+#include "DeviceManager.hpp"
+#include "slic3r/Utils/NetworkAgentFactory.hpp"
 #include "GUI_Preview.hpp"
 #include "MainFrame.hpp"
 #include "format.hpp"
@@ -215,7 +217,11 @@ void SendToPrinterDialog::on_rename_enter()
     auto     m_valid_type = Valid;
     wxString info_line;
 
-    const char* unusable_symbols = "<>[]:/\\|?*\"";
+    // Orca: a printer agent's printer stores the file in the folder a name starts with ("folder/name").
+    DeviceManager*       dev_manager      = wxGetApp().getDeviceManager();
+    const MachineObject* obj              = dev_manager ? dev_manager->get_my_machine(m_printer_last_select) : nullptr;
+    const bool           folders          = obj && !obj->printer_agent_id.empty() && obj->printer_agent_id != BBL_PRINTER_AGENT_ID;
+    const char*          unusable_symbols = folders ? "<>[]:\\|?*\"" : "<>[]:/\\|?*\"";
 
     const std::string unusable_suffix = PresetCollection::get_suffix_modified(); //"(modified)";
     for (size_t i = 0; i < std::strlen(unusable_symbols); i++) {
