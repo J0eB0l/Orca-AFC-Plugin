@@ -2151,6 +2151,10 @@ class FileTest(unittest.TestCase):
         self.assertEqual(afc_agent.upload_name("../../etc", 1), "etc_plate_1.gcode")
         self.assertEqual(afc_agent.upload_name("", 0), "print_plate_1.gcode")
         self.assertEqual(afc_agent.upload_name("Würfel", 1), "Würfel_plate_1.gcode")
+        # A folder in front of the name: the file goes in it, made safe the same way.
+        self.assertEqual(afc_agent.upload_name("calibration/Flow test", 1), "calibration/Flow_test_plate_1.gcode")
+        self.assertEqual(afc_agent.upload_name("a b/c/../d", 2), "a_b/c/d_plate_2.gcode")
+        self.assertEqual(afc_agent.upload_name("/x\\y/", 1), "x/y_plate_1.gcode")
 
     def test_model_id_of_a_preset_with_no_system_parent(self):
         # Printer 1: its own printer preset, of a model another vendor (Custom) lists.

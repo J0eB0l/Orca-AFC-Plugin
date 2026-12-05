@@ -690,9 +690,13 @@ def task_name(filename: str) -> str:
 
 def upload_name(project: str, plate: int) -> str:
     """The file name a print gets on the printer: "<project>_plate_<n>.gcode",
-    with nothing in it a G-code parameter or a path would trip on."""
-    base = re.sub(r"[^\w.-]+", "_", project or "").strip("._") or "print"
-    return "%s_plate_%d.gcode" % (base, max(plate, 1))
+    with nothing in it a G-code parameter or a path would trip on. A project
+    named "<folder>/<name>" (the AFC build's send dialogs take one) goes in
+    that folder of the gcodes root; no part may climb out of it."""
+    parts = [re.sub(r"[^\w.-]+", "_", part).strip("._") for part in (project or "").replace("\\", "/").split("/")]
+    parts = [part for part in parts if part]
+    base = parts.pop() if parts else "print"
+    return "/".join(parts + ["%s_plate_%d.gcode" % (base, max(plate, 1))])
 
 
 @dataclass
