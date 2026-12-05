@@ -5841,6 +5841,8 @@ bool MachineObject::check_enable_np(const json& print) const
 // Max filament color count for the send gate; 0 = no explicit upper bound.
 int MachineObject::get_max_filament_color_count() const
 {
+    // Orca: Bambu's limits are its firmware's. A printer agent's printer takes every filament a project can hold.
+    if (!printer_agent_id.empty() && printer_agent_id != BBL_PRINTER_AGENT_ID) return int(MAXIMUM_EXTRUDER_NUMBER);
     if (is_support_filament_32_colors) return 32;
     if (is_enable_ams_np && !is_series_x())              return 20;
     if (!is_series_x() && !is_series_o()) return 16;
