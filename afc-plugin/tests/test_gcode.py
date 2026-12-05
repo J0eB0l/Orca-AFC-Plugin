@@ -380,6 +380,14 @@ class RenumberTest(unittest.TestCase):
         self.assertEqual(g.printed_tools(text), {0: 0, 1: 4, 2: 2})
         self.assertEqual(text.count("; AFC filament tools"), 1)
 
+    def test_renumbered_again_a_shared_number_follows_the_printed_filament(self):
+        # Filament 2 was sent as T1, which unused filament 1 also held; now filament 2 goes to T4.
+        stored = ("PRINT_START TOOL=1\nT1\nG1 X1 E1\n; filament used [mm] = 0.00, 0.00, 50.00\n"
+                  "; AFC filament tools = 0,1,1\n" + config_block())
+        text = g.transform(stored, g.Plan(tools={2: 4}, toolheads={2: 0})).text
+        self.assertEqual(text.splitlines()[:2], ["PRINT_START TOOL=4", "T4"])
+        self.assertEqual(g.printed_tools(text), {0: 0, 1: 1, 2: 4})
+
     def test_remapped_onto_two_toolheads_the_old_purge_goes(self):
         # Printed before with both filaments on toolhead 0's lanes, now on two toolheads: a tool change.
         stored = "T4\nT2 PURGE_LENGTH=41.6\nT4 PURGE_LENGTH=45.7\n; AFC filament tools = 4,2,2\n" + config_block()

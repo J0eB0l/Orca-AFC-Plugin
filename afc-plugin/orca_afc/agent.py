@@ -874,6 +874,7 @@ class _Printer:
     filament_info: bool = False                       # AFC's SET_FILAMENT_INFO is there (keeps a lane's vendor and name)
     chamber: str = ""                                 # the Klipper object that reads the chamber's temperature
     snapshot: object = None                           # the last AFC snapshot, for the Device tab's controls
+    offered: bool = False                             # AFC's settings were checked (offers.Offers.check()) with it
     readers: dict = field(default_factory=dict)       # RFID reader module -> {lane: slot}
     reading: set = field(default_factory=set)         # T numbers whose tag is being read
     by_unit: bool = False                             # OrcaSlicer syncs trays by the T number each reports: lay them out by AFC unit
@@ -1137,8 +1138,6 @@ else:
             self._edits.submit(lambda: None)
             self._watcher.submit(lambda: None)
             self._worker.submit(lambda: self._connect(printer))
-            if bundle is not None:
-                self._offer(lambda: self._offers.check(bundle))
             return SUCCESS
 
         def disconnect_printer(self):
@@ -1290,6 +1289,11 @@ else:
             if snapshot is not None:
                 self._kept_k(printer, snapshot)
                 printer.snapshot = snapshot
+                if not printer.offered:
+                    # AFC's settings wait for its first status: it says whether AFC evens out toolchange retraction.
+                    printer.offered = True
+                    retraction = snapshot.present and snapshot.toolchange_retraction
+                    self._on_main(lambda: self._offer(lambda: self._offers.check(orca.host.preset_bundle(), retraction)))
             ids, extras = self._trays(printer, snapshot) if snapshot is not None else ({}, {})
             with self._lock:
                 reading = set(printer.reading)

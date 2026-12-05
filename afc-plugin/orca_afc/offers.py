@@ -97,10 +97,11 @@ def _number_text(value: float) -> str:
     return ("%.6f" % value).rstrip("0").rstrip(".")
 
 
-def afc_changes(get) -> dict:
+def afc_changes(get, retraction: bool = False) -> dict:
     """The printer settings that differ from AFC's recommendations, as
     {key: serialized value}. get(key) is the printer preset's serialized
-    value, None for a setting it lacks."""
+    value, None for a setting it lacks; retraction is whether AFC evens out
+    the file's toolchange retraction (Snapshot.toolchange_retraction)."""
     changes = {}
     for key in AFC_OFF:
         if get(key) == "1":
@@ -111,7 +112,7 @@ def afc_changes(get) -> dict:
         want = U1_VALUES[key] if u1 else 0.0
         if value is not None and any(v is not None and abs(v - want) >= 0.001 for v in _numbers(value)):
             changes[key] = _number_text(want)
-    for key in AFC_ZERO_EACH:
+    for key in () if retraction else AFC_ZERO_EACH:
         value = get(key)
         if value is not None and any(v for v in _numbers(value)):
             changes[key] = ",".join("0" for _ in _numbers(value))
@@ -177,16 +178,16 @@ class Offers:
         agent serving the printer says it has AFC."""
         return _getter(printer)("afc_enabled") != "0" and settings.get("suggest_settings")
 
-    def check(self, bundle) -> None:
+    def check(self, bundle, retraction: bool = False) -> None:
         """Offer AFC's settings, and preheating on a toolchanger, for the
-        printer preset being edited."""
+        printer preset being edited. retraction: as afc_changes()."""
         printer = bundle.current_printer_preset()
         if printer is None or not self._wanted(printer):
             return
         name = str(printer.name)
-        if afc_changes(_getter(printer)) and self._once("afc", name):
+        if afc_changes(_getter(printer), retraction) and self._once("afc", name):
             self._notify(AFC_TEXT, "Use AFC's settings", "printer",
-                         lambda b: afc_changes(_getter(b.current_printer_preset())))
+                         lambda b: afc_changes(_getter(b.current_printer_preset()), retraction))
         process = bundle.current_process_preset()
         if process is not None and wants_preheat(_getter(printer), _getter(process)) and self._once("preheat", name):
             self._notify(PREHEAT_TEXT, "Turn on preheating", "process",

@@ -33,6 +33,11 @@ class ChangesTest(unittest.TestCase):
             "machine_start_gcode": r"G28\nPRINT_START BED=[bed_temperature_initial_layer_single] TOOL={initial_tool} ; heat\nG1 Z5",
         })
 
+    def test_an_afc_that_evens_out_toolchange_retraction_keeps_it(self):
+        changes = offers.afc_changes(get(PRINTER), retraction=True)
+        self.assertFalse(set(offers.AFC_ZERO_EACH) & set(changes))
+        self.assertEqual(changes["enable_filament_ramming"], "0")
+
     def test_a_u1_keeps_snapmakers_multi_material_values(self):
         u1 = dict(PRINTER, printer_model="Snapmaker U1", cooling_tube_retraction="0", cooling_tube_length="0",
                   parking_pos_retraction="0", extra_loading_move="0")
@@ -87,6 +92,11 @@ class OffersTest(unittest.TestCase):
         self.assertEqual([(c[0], c[1]) for c in orca.commits], [("printer", "U1"), ("process", "0.20mm")])
         self.assertEqual(orca.commits[0][2]["enable_filament_ramming"], "0")
         self.assertEqual(orca.commits[1][2], {"ooze_prevention": "1"})
+
+    def test_a_click_keeps_toolchange_retraction_for_an_afc_that_evens_it_out(self):
+        self.offers.check(self.bundle, retraction=True)
+        self.click(0)
+        self.assertNotIn("retract_length_toolchange", orca.commits[0][2])
 
     def test_klipper_limits(self):
         self.offers.check_limits(self.bundle, {"max_velocity": 300.0})

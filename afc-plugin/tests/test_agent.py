@@ -813,7 +813,17 @@ class DeviceTabTest(Case):
         orca.bundle.printer.values["enable_filament_ramming"] = "1"
         orca.notifications.clear()
         self.connect()
+        self.push()
         self.assertIn("Use AFC's settings", [n[2] for n in orca.notifications])
+
+    def test_an_afc_that_evens_out_toolchange_retraction_is_not_offered_zero(self):
+        # The offer waits for AFC's first status, which says whether AFC evens out the file's toolchange retraction.
+        orca.bundle.printer.values["retract_length_toolchange"] = "2"
+        orca.notifications.clear()
+        self.fake.objects["AFC"]["toolchange_retraction"] = True
+        self.connect()
+        self.push()
+        self.assertNotIn("Use AFC's settings", [n[2] for n in orca.notifications])
 
     def test_afc_spots_on_the_bed_from_its_macro_variables(self):
         self.fake.objects["configfile"] = {"settings": {"extruder": {"nozzle_diameter": 0.4},

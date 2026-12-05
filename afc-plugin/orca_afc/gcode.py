@@ -478,8 +478,10 @@ def transform(text: str, plan: Plan, settings: FileSettings | None = None) -> Re
         result.top_cover = top_cover_mode(settings, used) + (" with the filter on" if len(cover) > 1 else "")
 
     # The file's T numbers may be an earlier renumbering's: each names a filament.
+    # One that also named a filament the file does not print stays the printed one's.
+    used = set(filaments_used(text)) if _FILAMENT_USED.search(text) else set()
     filament_of = {}
-    for filament, tool in printed_tools(text).items():
+    for filament, tool in sorted(printed_tools(text).items(), key=lambda item: item[0] not in used):
         filament_of.setdefault(tool, filament)
     numbers = set(filament_of) | set(range(settings.filaments)) | set(plan.tools)
     renumber = {}         # the file's T number -> the one to print
