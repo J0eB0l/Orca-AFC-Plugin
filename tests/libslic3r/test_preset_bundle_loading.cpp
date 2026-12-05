@@ -6032,6 +6032,34 @@ TEST_CASE("An empty AMS slot between loaded single-colour slots keeps every slot
         CHECK(multi[i] == colours[i]);
 }
 
+// A merging sync stops adding filaments at its limit: Bambu's 16 unless the caller allows more, as it
+// does for a printer agent's printer, which takes as many filaments as a project holds.
+TEST_CASE("A merging sync adds filaments up to the limit it is given", "[Preset][Bundle][AMS]")
+{
+    const size_t project_filaments = 14;
+    const int    trays             = 4;
+    const size_t limit             = GENERATE(MAXIMUM_AMS_SYNC_FILAMENT_NUMBER, MAXIMUM_EXTRUDER_NUMBER);
+    PresetBundle bundle;
+    bundle.set_num_filaments(unsigned(project_filaments), std::string("#111111"));
+    for (int slot = 0; slot < trays; ++slot) {
+        DynamicPrintConfig config;
+        config.set_key_value("filament_id", new ConfigOptionStrings{"CFS-PETG"});
+        config.set_key_value("filament_colour", new ConfigOptionStrings{"#0000" + std::to_string(10 + slot)});
+        config.set_key_value("filament_colour_type", new ConfigOptionStrings{"1"});
+        config.set_key_value("filament_multi_colour", new ConfigOptionStrings{});
+        config.set_key_value("ams_id", new ConfigOptionStrings{"0"});
+        config.set_key_value("slot_id", new ConfigOptionStrings{std::to_string(slot)});
+        config.set_key_value("filament_type", new ConfigOptionStrings{"PETG"});
+        bundle.filament_ams_list.emplace(slot, std::move(config));
+    }
+    std::vector<std::pair<DynamicPrintConfig *,std::string>> unknowns;
+    std::map<int, AMSMapInfo> maps;
+    MergeFilamentInfo merge_info;
+    bundle.sync_ams_list(unknowns, true, maps, true, merge_info, false, limit);
+
+    CHECK(bundle.filament_presets.size() == std::min(limit, project_filaments + trays));
+}
+
 // A user preset carries its system parent's filament_id, so a slot holding one for the filament a
 // tray reports keeps it through a sync; a slot whose tray holds another filament takes that filament.
 TEST_CASE("Syncing the AMS keeps a slot's user preset for the tray's filament", "[Preset][Bundle][AMS]")

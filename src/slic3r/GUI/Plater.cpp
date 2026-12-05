@@ -1,6 +1,7 @@
 #include "Plater.hpp"
 #include "LazyPage.hpp"
 #include "../Utils/NetworkAgent.hpp"
+#include "../Utils/NetworkAgentFactory.hpp"
 #include "IPrinterAgent.hpp"
 #include "CalibUtils.hpp"
 #include "Flashforge.hpp"
@@ -6810,8 +6811,11 @@ Sidebar::AmsSyncApplied Sidebar::apply_ams_sync(bool direct_sync, std::map<int, 
     if (filament_presets_changed)
         if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_FILAMENT))
             tab->update_tab_ui();
+    // Orca: a merge stops at 16 filaments on Bambu firmware; a printer agent's printer takes as many as a project holds.
+    const bool   agent_printer = obj != nullptr && !obj->printer_agent_id.empty() && obj->printer_agent_id != BBL_PRINTER_AGENT_ID;
+    const size_t max_append    = agent_printer ? MAXIMUM_EXTRUDER_NUMBER : MAXIMUM_AMS_SYNC_FILAMENT_NUMBER;
     auto n              = wxGetApp().preset_bundle->sync_ams_list(unknowns, !direct_sync, sync_maps, enable_append, merge_info,
-                                                                      sync_color_only);
+                                                                      sync_color_only, max_append);
     for (auto & uk : unknowns) {
         auto tray_name     = uk.first->opt_string("tray_name", 0u);
         auto filament_type = uk.first->opt_string("filament_type", 0u);
