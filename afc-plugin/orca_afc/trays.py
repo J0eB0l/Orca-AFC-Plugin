@@ -20,7 +20,7 @@ four trays (ids 0-6, a tray id being unit * 4 + slot) and one-tray AMS HT units
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import runout
 from .protocol import Dryer, Lane, Snapshot, Switch, material_key, tool_number
@@ -56,8 +56,21 @@ BAMBU = Limits()
 # The AFC build of OrcaSlicer reads the masks as 64 bits and takes the AMS HT
 # bits from the "ams" object (it says so with "tray_bits64" in its pushall):
 # twelve four-tray units on tray bits 0-47, sixteen AMS HT units on unit bits
-# 32-47 and tray bits 48-63, and a T number for every filament slot.
-WIDE = Limits(max_tray=63, max_boxes=12, max_ht=16, ht_ams_bit=32, ht_tray_bit=48)
+# 32-47 and tray bits 48-63, and a T number for every filament slot. More of
+# either (up to sixteen four-tray units) start the AMS HT bits right after the
+# four-tray units' (_wide_for()), so any 64 lanes fit.
+WIDE = Limits(max_tray=63, max_boxes=16, max_ht=16, ht_ams_bit=32, ht_tray_bit=48)
+
+
+def _wide_for(limits: Limits, boxes: int, singles: int = 0) -> Limits:
+    """The AFC build's limits for `boxes` four-tray units beside `singles` AMS
+    HT units: WIDE when they fit it, else the AMS HT tray bits right after the
+    four-tray units' trays and their unit bits after the four-tray units'."""
+    if limits == BAMBU or (4 * boxes <= limits.ht_tray_bit and singles <= limits.max_ht):
+        return limits
+    first = limits.max_boxes  # unit bits 0-15 are the four-tray units'
+    return replace(limits, ht_tray_bit=4 * boxes, ht_ams_bit=first,
+                   max_ht=min(limits.max_tray + 1 - 4 * boxes, 64 - first))
 
 
 @dataclass
@@ -146,15 +159,16 @@ def layout(snapshot: Snapshot | None, by_unit: bool = False, wide: bool = False)
     if by_unit and trays:
         fit = _unit_boxes(snapshot, trays, limits)
         if fit is not None:
-            return Layout(fit[0], True, fit[1], limits)
+            return Layout(fit[0], True, fit[1], fit[2])
     last = max(trays) if trays else -1
     return Layout([Box(unit, [unit * 4 + slot for slot in range(min(3, last - unit * 4) + 1)])
-                   for unit in range(last // 4 + 1)], limits=limits)
+                   for unit in range(last // 4 + 1)], limits=_wide_for(limits, last // 4 + 1))
 
 
 def _unit_boxes(snapshot: Snapshot, trays: dict, limits: Limits = BAMBU):
-    """Each AFC unit's lanes, in lane order, as OrcaSlicer units, and the T
-    numbers that are aliases of a shown one; None when they do not fit.
+    """Each AFC unit's lanes, in lane order, as OrcaSlicer units, the T
+    numbers that are aliases of a shown one, and the limits they are laid out
+    in; None when they do not fit.
 
     A lane is one tray, under its first T number in AFC's map order. The
     others it holds (a print maps its filaments onto lanes that way, T0 onto
@@ -180,13 +194,14 @@ def _unit_boxes(snapshot: Snapshot, trays: dict, limits: Limits = BAMBU):
             singles += [(tool, name) for tool in tools]
         else:
             boxes += [(tools[i:i + 4], name) for i in range(0, len(tools), 4)]
+    limits = _wide_for(limits, len(boxes), len(singles))
     # The AMS HT ids start past the four-tray units' tray bits.
     first_ht = max(0, 4 * len(boxes) - limits.ht_tray_bit) if singles else 0
     if len(boxes) > limits.max_boxes or first_ht + len(singles) > limits.max_ht:
         return None
     aliases = {tool: own[lane.name] for tool, lane in trays.items() if own[lane.name] != tool}
     return ([Box(i, tools, name) for i, (tools, name) in enumerate(boxes)] +
-            [Box(HT_ID + first_ht + i, [tool], name) for i, (tool, name) in enumerate(sorted(singles))]), aliases
+            [Box(HT_ID + first_ht + i, [tool], name) for i, (tool, name) in enumerate(sorted(singles))]), aliases, limits
 
 
 def _color(hex_color: str) -> str:

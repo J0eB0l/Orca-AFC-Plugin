@@ -208,6 +208,41 @@ class UnitLayoutTest(unittest.TestCase):
         self.assertEqual((narrow.by_unit, narrow.boxes[-1].tools), (False, [28, 29, 30]))
         self.assertNotIn("ht_tray_bit", trays.ams_json(snap, {}, by_unit=True))
 
+    def _many(self, boxes, singles):
+        lanes, units, tool = [], [], 0
+        for n in range(boxes):
+            names = ["u%d_%d" % (n, i) for i in range(4)]
+            lanes += [loaded(name, tool + i, unit="Unit_%d" % n) for i, name in enumerate(names)]
+            units.append(Unit("Unit_%d" % n, "Box_Turtle", names))
+            tool += 4
+        for n in range(singles):
+            lanes.append(loaded("one%d" % n, tool, unit="One_%d" % n))
+            units.append(Unit("One_%d" % n, "Box_Turtle", ["one%d" % n]))
+            tool += 1
+        return Snapshot(present=True, lanes=lanes, units=units)
+
+    def test_sixteen_units_of_four_on_the_afc_build(self):
+        # 64 lanes in units of four: the units past the twelfth take tray bits 48-63.
+        snap = self._many(16, 0)
+        ams = trays.ams_json(snap, {}, by_unit=True, wide=True)
+        self.assertEqual([u["id"] for u in ams["ams"]], [str(n) for n in range(16)])
+        self.assertEqual((ams["ams_exist_bits"], ams["tray_exist_bits"], ams["ht_tray_bit"]), ("FFFF", "F" * 16, 64))
+        shown = trays.layout(snap, by_unit=True, wide=True)
+        self.assertEqual((shown.by_unit, shown.tool(15, 3), shown.tool_of_tray(63)), (True, 63, 63))
+
+    def test_more_one_lane_units_on_the_afc_build(self):
+        # Ten units of four and 24 one-lane units: the AMS HT bits start right after the units of four.
+        snap = self._many(10, 24)
+        ams = trays.ams_json(snap, {}, by_unit=True, wide=True)
+        self.assertEqual([u["id"] for u in ams["ams"]][10:], [str(128 + n) for n in range(24)])
+        self.assertEqual((ams["ht_ams_bit"], ams["ht_tray_bit"]), (16, 40))
+        self.assertEqual((ams["ams_exist_bits"], ams["tray_exist_bits"]), ("FFFFFF03FF", "F" * 16))
+        shown = trays.layout(snap, by_unit=True, wide=True)
+        self.assertEqual((shown.tray(63), shown.tool_of_tray(151), shown.tray(39)), (151, 63, 39))
+        # A lane past T63 does not show.
+        past = trays.layout(self._many(16, 1), by_unit=True, wide=True)
+        self.assertEqual((len(past.boxes), past.tray(64)), (16, trays.NO_TRAY))
+
     def test_t_numbers_when_the_units_do_not_fit(self):
         snap = units_snapshot()
         for n in range(2, 6):  # six units of several lanes beside the HTs, one more than fits

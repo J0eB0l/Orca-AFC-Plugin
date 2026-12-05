@@ -157,7 +157,7 @@ Then:
   AFC_BAMBU_HEATER_START). The popup allows the AMS 2 Pro's 65 °C; a unit that
   dries cooler (an ACE's 55 °C) dries at its most. A unit that is not
   connected cannot start; in the AFC build the popup says so. AFC units that would need
-  more than twelve AMS or more than sixteen AMS HT are shown by T number. Other
+  more than sixteen AMS, or more than 64 lanes in all, are shown by T number. Other
   builds of OrcaSlicer read Bambu's 32-bit tray masks: they show T0 to T30, and
   by T number AFC units that would need more than seven AMS, more than five
   beside AMS HT units, more than four AMS HT beside five AMS, or more than eight
