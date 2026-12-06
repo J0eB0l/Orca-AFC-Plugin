@@ -40,6 +40,9 @@ void PagesPluginCapability::RegisterBindings(pybind11::module_& module)
         .def("get_icon", &PagesPluginCapability::get_icon,
              "Return the tab icon: an absolute path to an .svg or .png file, or the name of an image bundled with\n"
              "OrcaSlicer. Called once when the tab is created. The default returns \"\", for no icon.")
+        .def("get_icon_only", &PagesPluginCapability::get_icon_only,
+             "Return True to show the tab as its icon alone, with get_name() as its tooltip. Called once when the\n"
+             "tab is created. The default returns False. A tab without an icon always shows its name.")
         .def("on_message", &PagesPluginCapability::on_message, py::arg("data"),
              "Called on the UI thread when the page calls window.orca.postMessage(data). Receives data decoded\n"
              "from JSON: a dict, list, str, number, bool or None. The return value is ignored; answer with\n"

@@ -223,8 +223,10 @@ bool PluginPages::create_page(const PluginCapabilityId& id)
         return false;
 
     std::string icon;
+    bool        icon_only = false;
     try {
-        icon = capability->get_icon();
+        icon      = capability->get_icon();
+        icon_only = capability->get_icon_only();
     } catch (const std::exception& error) {
         BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " Failed to get icon for plugin " << id.plugin_key << ": " << error.what();
     } catch (...) {
@@ -255,7 +257,8 @@ bool PluginPages::create_page(const PluginCapabilityId& id)
                                                    return new PluginPage(parent, capability);
                                                });
 
-    m_pages.emplace(id, Page{page, bitmap});
+    // A tab without an icon always shows its name.
+    m_pages.emplace(id, Page{page, bitmap, icon_only && bitmap.IsOk()});
     m_order.push_back(id);
     return true;
 }
@@ -382,6 +385,8 @@ void PluginPages::relayout()
             const Page& entry = m_pages.at(id);
             m_parent->InsertPage(m_parent->GetPageCount(), page_tab_id(id), entry.page, wxString::FromUTF8(id.name), "",
                                  false, entry.icon);
+            if (entry.icon_only)
+                m_parent->GetBtnsListCtrl()->SetIconOnly(m_parent->GetPageCount() - 1);
         }
 
         if (!id_to_reselect.empty())

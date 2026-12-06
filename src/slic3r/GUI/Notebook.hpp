@@ -44,6 +44,9 @@ public:
     bool SetPageImage(size_t n, const std::string& bmp_name) const;
     void SetPageText(size_t n, const wxString& strText);
     void SetCompact(size_t n, bool compact); // ORCA
+    // ORCA: show the button as its icon alone, at compact width, with its label as the tooltip.
+    // GetPageLabel() still returns the label.
+    void SetIconOnly(size_t n);
     wxString GetPageText(size_t n) const;
     // ORCA: the full page label, unaffected by SetCompact() blanking the button text.
     wxString GetPageLabel(size_t n) const;
@@ -69,6 +72,7 @@ private:
     int                             m_line_margin;
     std::vector<wxString>           m_pageLabels; // ORCA
     std::vector<std::string>        m_pageIcons;  // ORCA: resource icon name per page, plugin pages empty
+    std::vector<bool>               m_pageIconOnly; // ORCA
     wxWindow*                       m_overflow_button{nullptr}; // ORCA
 };
 
