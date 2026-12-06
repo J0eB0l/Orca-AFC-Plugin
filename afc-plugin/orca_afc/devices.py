@@ -10,7 +10,7 @@ firmware, the newest one out, and an Update that writes the newest.
 - An AMS unit's firmware and the images it can take come from AFC's AMS
   updater (AFC_BambuAMS_firmware). Update runs AFC_BAMBU_FIRMWARE with
   CONFIRM=1, which writes the newest while Klipper keeps running, or finishes
-  an update that stopped.
+  an update that stopped. A unit shows while it is online on its bridge.
 - A display leaves its address and version in Moonraker's database
   (DISPLAY_NAMESPACE, one item per display, keyed by its MAC address). The
   newest is the display image on the BridgeBox branch, whose app header holds
@@ -36,7 +36,7 @@ import urllib.request
 FIRMWARE = "AFC_BambuAMS_firmware"  # AFC's AMS updater, in Klipper
 FIRMWARE_FIELDS = ["updater", "running", "waiting", "result", "units"]
 UNIT_FIELDS = ["ams_model", "fw_version", "bridge_fw", "bridge_port", "bridge_wifi", "bridge_link", "bridge_chip",
-               "bridge_connected"]
+               "bridge_connected", "bridge_online"]
 TURTLE_TYPE = "BOXTURTLEUSB"  # a USB BoxTurtle's unit type, as bambu_units() compares types
 TURTLE_FIELDS = ["turtle"]
 DISPLAY_NAMESPACE = "bridgebox_display"
@@ -229,18 +229,22 @@ def rows(status: dict, snapshot, found: list, newest: dict, jobs: dict, print_st
         info = listed.get(unit.name)
         if not isinstance(info, dict) and not lite:
             continue  # a pool's spare section, which holds no unit until one is claimed
+        shown = _online(unit.name, own, jobs, running, waiting, result)
         port = str(own.get("bridge_port") or "")
         if port:
-            bridge = bridges.setdefault(port, {"units": [], "fw": "", "chip": "", "wifi": None, "link": "",
-                                               "connected": False})
-            bridge["units"].append(unit.name)
+            bridge = bridges.setdefault(port, {"units": [], "any": [], "fw": "", "chip": "", "wifi": None,
+                                               "link": "", "connected": False})
+            bridge["any"].append(unit.name)
+            if shown:
+                bridge["units"].append(unit.name)
             bridge["fw"] = bridge["fw"] or str(own.get("bridge_fw") or "")
             bridge["chip"] = bridge["chip"] or str(own.get("bridge_chip") or "")
             bridge["link"] = bridge["link"] or str(own.get("bridge_link") or "")
             if own.get("bridge_wifi") is not None:
                 bridge["wifi"] = bool(own.get("bridge_wifi"))
             bridge["connected"] = bridge["connected"] or bool(own.get("bridge_connected"))
-        units.append((unit, own, info if isinstance(info, dict) else None, port))
+        if shown:
+            units.append((unit, own, info if isinstance(info, dict) else None, port))
 
     out = []
     for number, (port, bridge) in enumerate(bridges.items(), 1):
@@ -251,7 +255,7 @@ def rows(status: dict, snapshot, found: list, newest: dict, jobs: dict, print_st
         row.update(link=_link(port, bridge["wifi"], bridge["link"]),
                    units=", ".join(bridge["units"]), version=bridge["fw"], latest=latest,
                    updatable=bool(latest and chip in BRIDGE_IMAGES and bridge["connected"]),
-                   do={"unit": bridge["units"][0], "chip": chip, "version": latest})
+                   do={"unit": bridge["any"][0], "chip": chip, "version": latest})
         if not bridge["connected"]:
             row["message"] = "Not connected to the printer"
         out.append(row)
@@ -289,6 +293,20 @@ def rows(status: dict, snapshot, found: list, newest: dict, jobs: dict, print_st
         row["ready"] = (row["updatable"] and idle and not busy and not row["do"].get("offline")
                         and (row["newer"] or row["resume"]))
     return out
+
+
+def _online(name: str, own: dict, jobs: dict, running: bool, waiting: str, result: dict) -> bool:
+    """Whether an AMS unit gets a row: while it is online on its bridge
+    (bridge_online), or while an update of it runs or waits to be finished,
+    since a unit restarts during its own update. A unit taken off the bridge
+    or forgotten keeps its section until Klipper restarts, so the page would
+    show it otherwise. AFC builds before bridge_online send none, and their
+    units all show."""
+    if own.get("bridge_online") is not False:
+        return True
+    job = (jobs or {}).get("ams:" + name) or {}
+    return (waiting == name or job.get("state") == "running"
+            or (running and str(result.get("unit") or "") == name))
 
 
 _LINKS = {"wifi": "WiFi", "usb": "USB"}  # bridge_link -> what the page shows

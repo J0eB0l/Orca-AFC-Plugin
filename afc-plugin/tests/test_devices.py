@@ -176,6 +176,7 @@ class QueryTest(unittest.TestCase):
         query = devices.query(snapshot(("Bambu_AMS_1", "BambuAMS"), ("Turtle_1", "Box_Turtle")))
         self.assertEqual(sorted(query), ["AFC_BambuAMS Bambu_AMS_1", devices.FIRMWARE])
         self.assertIn("bridge_chip", query["AFC_BambuAMS Bambu_AMS_1"])
+        self.assertIn("bridge_online", query["AFC_BambuAMS Bambu_AMS_1"])
 
     def test_nothing_without_a_bambu_unit(self):
         self.assertEqual(devices.query(snapshot(("Turtle_1", "Box_Turtle"))), {})
@@ -342,6 +343,38 @@ class RowsTest(unittest.TestCase):
         snap = snapshot(("Bambu_AMS_1", "BambuAMS"), ("Bambu_Spare_1", "BambuAMS"))
         status = printer_status(Bambu_Spare_1=unit_status())
         self.assertEqual([r["title"] for r in rows(status, found=[], snap=snap)], ["BridgeBox", "Bambu_AMS_1"])
+
+    def test_an_offline_unit_is_left_out(self):
+        # A unit taken off the bridge or forgotten keeps its section until Klipper restarts.
+        status = printer_status(Bambu_AMS_1=unit_status(bridge_online=False),
+                                Bambu_HT_1=unit_status(bridge_online=True, ams_model="ht"))
+        found = rows(status, found=[])
+        self.assertEqual([r["title"] for r in found], ["BridgeBox", "Bambu_HT_1"])
+        self.assertEqual(found[0]["units"], "Bambu_HT_1")
+
+    def test_a_bridge_with_no_unit_online_still_shows(self):
+        status = printer_status(Bambu_AMS_1=unit_status(bridge_online=False),
+                                Bambu_HT_1=unit_status(bridge_online=False, ams_model="ht"))
+        found = rows(status, found=[])
+        self.assertEqual([r["title"] for r in found], ["BridgeBox"])
+        self.assertEqual(found[0]["units"], "")
+        self.assertTrue(found[0]["ready"])
+        self.assertEqual(found[0]["do"]["unit"], "Bambu_AMS_1")  # AFC_BAMBU_FLASH names any unit on the chain
+
+    def test_a_unit_being_updated_shows_while_it_restarts(self):
+        offline = printer_status(Bambu_AMS_1=unit_status(bridge_online=False))
+        offline[devices.FIRMWARE] = firmware(running=True, result={"unit": "Bambu_AMS_1", "ok": False,
+                                                                   "message": "Updating Bambu_AMS_1."})
+        self.assertIn("Bambu_AMS_1", [r["title"] for r in rows(offline, found=[])])
+        offline[devices.FIRMWARE] = firmware(waiting="Bambu_AMS_1")
+        self.assertIn("Bambu_AMS_1", [r["title"] for r in rows(offline, found=[])])
+        offline[devices.FIRMWARE] = firmware()
+        jobs = {"ams:Bambu_AMS_1": {"state": "running", "message": "Updating", "progress": 10}}
+        self.assertIn("Bambu_AMS_1", [r["title"] for r in rows(offline, found=[], jobs=jobs)])
+
+    def test_an_afc_that_does_not_say_whether_a_unit_is_online(self):
+        status = printer_status(Bambu_AMS_1={k: v for k, v in unit_status().items() if k != "bridge_online"})
+        self.assertIn("Bambu_AMS_1", [r["title"] for r in rows(status, found=[])])
 
     def test_the_rows_as_sent(self):
         sent = devices.public(rows())
