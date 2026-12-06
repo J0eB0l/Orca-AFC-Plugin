@@ -55,6 +55,11 @@ class AFCPage(orca.pages.PagesPluginCapabilityBase):
     def get_icon(self):
         return str(WEB / "afc.svg")
 
+    def get_icon_only(self):
+        # The AFC logo already reads "AFC", so the tab shows it alone (its name is the tooltip).
+        # OrcaSlicer builds without this hook show the logo and the name.
+        return True
+
     def get_ui(self):
         return page_html("panel")
 

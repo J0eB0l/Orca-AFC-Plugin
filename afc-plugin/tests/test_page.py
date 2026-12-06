@@ -80,6 +80,7 @@ class AFCPageTest(unittest.TestCase):
     def test_tab(self):
         self.assertEqual(self.page.get_name(), "AFC")
         self.assertTrue(self.page.get_icon().endswith("afc.svg"))
+        self.assertTrue(self.page.get_icon_only())
         self.assertIn("<style>", self.page.get_ui())
         self.assertEqual(self.page.get_default_config(),
                          {"printer_url": "", "api_key": "", "suggest_settings": True, "filament_ids": False,
