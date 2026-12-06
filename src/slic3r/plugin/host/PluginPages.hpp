@@ -80,6 +80,8 @@ private:
     {
         GUI::LazyPage<PluginPage>* page{nullptr};
         wxBitmap                   icon;
+        // The tab shows the icon alone, its name as the tooltip.
+        bool                       icon_only{false};
     };
 
     std::map<PluginCapabilityId, Page> m_pages;

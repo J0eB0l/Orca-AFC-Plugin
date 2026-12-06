@@ -211,6 +211,7 @@ bool ButtonsListCtrl::InsertPage(size_t n, const wxString &text, bool bSelect /*
     m_pageButtons.insert(m_pageButtons.begin() + n, btn);
     m_pageLabels.insert(m_pageLabels.begin() + n, text); // ORCA
     m_pageIcons.insert(m_pageIcons.begin() + n, bmp_name);
+    m_pageIconOnly.insert(m_pageIconOnly.begin() + n, false);
     m_buttons_sizer->Insert(n, new wxSizerItem(btn));
     m_buttons_sizer->SetCols(m_buttons_sizer->GetCols() + 1);
     m_sizer->Layout();
@@ -231,6 +232,7 @@ void ButtonsListCtrl::RemovePage(size_t n)
     m_pageButtons.erase(m_pageButtons.begin() + n);
     m_pageLabels.erase(m_pageLabels.begin() + n); // ORCA
     m_pageIcons.erase(m_pageIcons.begin() + n);
+    m_pageIconOnly.erase(m_pageIconOnly.begin() + n);
     m_buttons_sizer->Remove(n);
 #if __WXOSX__
     RemoveChild(btn);
@@ -256,7 +258,8 @@ bool ButtonsListCtrl::SetPageImage(size_t n, const std::string& bmp_name) const
 void ButtonsListCtrl::SetPageText(size_t n, const wxString& strText)
 {
     Button* btn = m_pageButtons[n];
-    btn->SetLabel(strText);
+    if (!m_pageIconOnly[n]) // ORCA
+        btn->SetLabel(strText);
     if(!strText.empty())  // ORCA
         m_pageLabels[n] = strText;
 }
@@ -266,8 +269,20 @@ void ButtonsListCtrl::SetCompact(size_t n, bool compact)
 {
     int em = em_unit(this);
     Button* btn = m_pageButtons[n];
+    compact = compact || m_pageIconOnly[n];
     btn->SetMinSize({(compact ? 40 : 136) * em / 10, 36 * em / 10});
     btn->SetLabel(compact ? "" : m_pageLabels[n]);
+}
+
+// ORCA
+void ButtonsListCtrl::SetIconOnly(size_t n)
+{
+    if (n >= m_pageButtons.size())
+        return;
+
+    m_pageIconOnly[n] = true;
+    m_pageButtons[n]->SetToolTip(m_pageLabels[n]);
+    SetCompact(n, true);
 }
 
 wxString ButtonsListCtrl::GetPageText(size_t n) const

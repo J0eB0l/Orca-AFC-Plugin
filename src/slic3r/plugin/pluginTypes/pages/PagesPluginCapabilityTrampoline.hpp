@@ -30,6 +30,16 @@ public:
             get_icon);
     }
 
+    bool get_icon_only() override
+    {
+        ORCA_PY_OVERRIDE_AUDITED(
+            [] {},
+            PYBIND11_OVERRIDE,
+            bool,
+            PagesPluginCapability,
+            get_icon_only);
+    }
+
     std::string get_ui() override
     {
         ORCA_PY_OVERRIDE_AUDITED(
