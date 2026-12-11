@@ -693,7 +693,9 @@ def upload_name(project: str, plate: int) -> str:
     with nothing in it a G-code parameter or a path would trip on. A project
     named "<folder>/<name>" (the AFC build's send dialogs take one) goes in
     that folder of the gcodes root; no part may climb out of it."""
-    parts = [re.sub(r"[^\w.-]+", "_", part).strip("._") for part in (project or "").replace("\\", "/").split("/")]
+    # The send dialog names the project "<name>.gcode.3mf", the file it sends
+    project = re.sub(r"(?:\.gcode)?\.3mf$|\.gcode$", "", project or "", flags=re.I)
+    parts = [re.sub(r"[^\w.-]+", "_", part).strip("._") for part in project.replace("\\", "/").split("/")]
     parts = [part for part in parts if part]
     base = parts.pop() if parts else "print"
     return "/".join(parts + ["%s_plate_%d.gcode" % (base, max(plate, 1))])
