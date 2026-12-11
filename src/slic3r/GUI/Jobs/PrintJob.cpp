@@ -9,6 +9,8 @@
 #include "bambu_networking.hpp"
 
 #include "slic3r/GUI/DeviceCore/DevManager.h"
+#include "slic3r/GUI/DeviceManager.hpp"
+#include "slic3r/Utils/NetworkAgentFactory.hpp"
 #include "slic3r/GUI/DeviceCore/DevUtil.h"
 
 #include "slic3r/Utils/FileTransferUtils.hpp"
@@ -355,7 +357,12 @@ void PrintJob::process(Ctl &ctl)
             catch (...) {}
         }
 
-         if (m_print_type != "from_sdcard_view") {
+        // Orca: a printer agent's printer keeps the name typed in the print dialog, which may name a folder
+        // ("folder/name"), rather than the model's MakerWorld title.
+        DeviceManager*       dev_manager = wxGetApp().getDeviceManager();
+        const MachineObject* obj         = dev_manager ? dev_manager->get_my_machine(m_dev_id) : nullptr;
+        const bool agent_printer = obj && !obj->printer_agent_id.empty() && obj->printer_agent_id != BBL_PRINTER_AGENT_ID;
+        if (m_print_type != "from_sdcard_view" && !agent_printer) {
             auto model_name = model_info->metadata_items.find(BBL_DESIGNER_MODEL_TITLE_TAG);
             if (model_name != model_info->metadata_items.end()) {
                 try {
