@@ -237,6 +237,8 @@ public:
     bool               ok() const { return !m_failed; }
     const std::string& path() const { return m_path; }
 
+    // The file's path in the gcodes root. A name typed as "folder/name" in the send and print dialogs (they take one
+    // for a printer agent's printer) puts the file in that folder, made on upload when it is missing.
     std::string upload_name(std::string name) const
     {
         if (name.empty())
@@ -244,14 +246,36 @@ public:
         for (const char* extension : {".3mf", ".gcode"})
             if (boost::iends_with(name, extension))
                 name.erase(name.size() - std::strlen(extension));
-        // Klipper's print start can't take # ; * or control characters, newer curl uploads " as %22, and / \ would make
-        // the name a path
+        std::vector<std::string> parts;
+        boost::split(parts, name, boost::is_any_of("/\\"));
+        std::string stem = parts.back();
+        parts.pop_back();
+        std::string folder;
+        for (std::string& part : parts) {
+            part = clean_part(part);
+            // ".." and "." are left empty by clean_part, so no part climbs out of the gcodes root
+            if (!part.empty())
+                folder += part + "/";
+        }
+        stem = clean_part(stem);
+        if (stem.empty())
+            stem = "print";
+        // A bundle is named .gcode.3mf, as the print host upload names it
+        return folder + stem + (m_sends_bundle ? ".gcode.3mf" : ".gcode");
+    }
+
+    // One folder or file name of an upload path
+    static std::string clean_part(std::string name)
+    {
+        // Klipper's print start can't take # ; * or control characters, and newer curl uploads " as %22
         std::replace_if(name.begin(), name.end(), [](char c) {
             const auto byte = static_cast<unsigned char>(c);
-            return byte < 0x20 || byte == 0x7F || std::string_view("\"#;*/\\").find(c) != std::string_view::npos;
+            return byte < 0x20 || byte == 0x7F || std::string_view("\"#;*").find(c) != std::string_view::npos;
         }, '_');
-        // A leading dot hides the file in Fluidd and Mainsail, and a leading space may be trimmed from the stored name
+        // A leading dot hides the file in Fluidd and Mainsail, and a leading or trailing space may be trimmed from
+        // the stored name
         name.erase(0, name.find_first_not_of(". "));
+        name.erase(name.find_last_not_of(' ') + 1);
         // Printer file systems allow 255 bytes per name
         const std::size_t max_stem = 255 - std::strlen(".gcode.3mf");
         if (name.size() > max_stem) {
@@ -260,10 +284,7 @@ public:
                 --cut;
             name.resize(cut);
         }
-        if (name.empty())
-            name = "print";
-        // A bundle is named .gcode.3mf, as the print host upload names it
-        return name + (m_sends_bundle ? ".gcode.3mf" : ".gcode");
+        return name;
     }
 
 private:
@@ -461,6 +482,18 @@ int MoonrakerPrinterAgent::start_send_gcode_to_sdcard(PrintParams      params,
                                                       OnWaitFn         wait_fn)
 {
     (void) wait_fn;
+
+    // The print and send dialogs' connection check: Moonraker answering is enough, and uploading its dummy file
+    // would leave a verify_job.gcode in the printer's storage at every print
+    if (params.project_name == "verify_job") {
+        MoonrakerDeviceInfo info;
+        std::string         error;
+        if (!fetch_device_info(device_info.base_url, device_info.api_key, info, error, {})) {
+            BOOST_LOG_TRIVIAL(error) << "MoonrakerPrinterAgent: connection check failed: " << error;
+            return BAMBU_NETWORK_ERR_PRINT_SG_UPLOAD_FTP_FAILED;
+        }
+        return BAMBU_NETWORK_SUCCESS;
+    }
 
     if (update_fn)
         update_fn(PrintingStageCreate, 0, _u8L("Preparing..."));
@@ -2368,8 +2401,18 @@ bool MoonrakerPrinterAgent::upload_gcode(const std::string& local_path,
         return false;
     }
 
-    // Sanitize filename to prevent path traversal attacks
+    // A filename of "folder/name" goes in that folder of the gcodes root. Sanitize both to prevent path traversal attacks.
     std::string safe_filename = sanitize_filename(filename);
+    std::string folder;
+    const std::size_t slash = filename.find_last_of("/\\");
+    if (slash != std::string::npos) {
+        std::vector<std::string> parts;
+        const std::string parent = filename.substr(0, slash);
+        boost::split(parts, parent, boost::is_any_of("/\\"));
+        for (const std::string& part : parts)
+            if (!part.empty() && part != "." && part != "..")
+                folder += (folder.empty() ? "" : "/") + part;
+    }
 
     bool        result = true;
     std::string http_error;
@@ -2379,8 +2422,10 @@ bool MoonrakerPrinterAgent::upload_gcode(const std::string& local_path,
     if (!api_key.empty()) {
         http.header("X-Api-Key", api_key);
     }
-    http.form_add("root", "gcodes") // Upload to gcodes directory
-        .form_add("print", "false") // Don't auto-start print
+    http.form_add("root", "gcodes"); // Upload to gcodes directory
+    if (!folder.empty())
+        http.form_add("path", folder); // Moonraker makes the folder when it is missing
+    http.form_add("print", "false") // Don't auto-start print
         .form_add_file("file", source_path.string(), safe_filename)
         .timeout_connect(5)
         .timeout_max(300) // 5 minutes for large files
