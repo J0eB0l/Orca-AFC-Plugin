@@ -1078,7 +1078,6 @@ TEST_CASE("The job name reaches the print start as a file name the printer can s
 
     auto [job_name, file_name] = GENERATE_COPY(table<std::string, std::string>({
         {"Cable clip #2; v\"3\"*", "Cable clip _2_ v_3__.gcode"},
-        {"Bracket 1/2", "Bracket 1_2.gcode"},
         {"A: frame", "A: frame.gcode"},
         {"Bob's", "Bob's.gcode"},
         {"Bob's \"best\" frame (v2) [final] {\xC3\xA9} <x> |y| ?!&%$@=+,~`", "Bob's _best_ frame (v2) [final] {\xC3\xA9} <x> |y| ?!&%$@=+,~`.gcode"},
@@ -1103,6 +1102,34 @@ TEST_CASE("The job name reaches the print start as a file name the printer can s
     REQUIRE(agent.start_local_print(params, nullptr, nullptr) == BAMBU_NETWORK_SUCCESS);
     CHECK(printer.upload().find("filename=\"" + file_name + "\"") != std::string::npos);
     CHECK(printer.script() == "SDCARD_PRINT_FILE FILENAME=\"" + file_name + "\"");
+}
+
+TEST_CASE("A job named folder/name is stored in that folder of the gcodes root", "[MoonrakerPrinterAgent][Upload]")
+{
+    auto [job_name, folder, file_name] = GENERATE(table<std::string, std::string, std::string>({
+        {"Bracket 1/2", "Bracket 1", "2.gcode"},
+        {"calibration\\flow #2", "calibration", "flow _2.gcode"},
+        {"../a/./.b/../Cube", "a/b", "Cube.gcode"},
+    }));
+    CAPTURE(job_name);
+
+    ScopedTemporaryDir dir("moonraker-upload");
+    const std::string bundle = (dir.path() / ".1234.0.3mf").string();
+    write_bundle(bundle, {"1"});
+
+    FakePrinter printer(Behavior::AnswersPings);
+    UploadAgent agent(printer);
+    PrintParams params{};
+    params.filename     = bundle;
+    params.plate_index  = 1;
+    params.project_name = job_name;
+
+    REQUIRE(agent.start_local_print(params, nullptr, nullptr) == BAMBU_NETWORK_SUCCESS);
+    const std::string upload = printer.upload();
+    CHECK(upload.find("filename=\"" + file_name + "\"") != std::string::npos);
+    CHECK(upload.find("name=\"path\"") != std::string::npos);
+    CHECK(upload.find(folder) != std::string::npos);
+    CHECK(printer.script() == "SDCARD_PRINT_FILE FILENAME=\"" + folder + "/" + file_name + "\"");
 }
 
 TEST_CASE("A file that is not a 3MF is uploaded as it is, named after the job when there is one", "[MoonrakerPrinterAgent][Upload]")
