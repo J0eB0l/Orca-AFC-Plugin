@@ -208,52 +208,34 @@ def speed_report(factor) -> dict:
 
 # ------------------------------------------------------------------ RFID
 
-# The reader modules that serve some lanes, and the status field naming them.
-READERS = {"AFC_U1_rfid": "lane_channel_map", "AFC_BoxTurtle_rfid": "lane_slot_map",
-           "AFC_Vivid_rfid": "lane_slot_map", "AFC_OpenAMS_rfid": "lane_slot_map", "AFC_ACE2_rfid": "lane_slot_map"}
+# AFC's one tag scan: AFC_RFID_scan lists every lane a tag reader covers and
+# whether its read can run now, and AFC_RFID_SCAN LANE= runs that reader's own
+# scan, whatever the unit.
+SCAN_OBJECT = "AFC_RFID_scan"
 
 
 def reader_query() -> dict:
-    return {obj: [field] for obj, field in READERS.items()}
+    return {SCAN_OBJECT: ["lanes"]}
 
 
 def reader_lanes(status: dict) -> dict:
-    """Reader module -> {lane: its slot or channel}, for the modules the printer has."""
-    out = {}
-    for obj, field in READERS.items():
-        st = status.get(obj) if isinstance(status, dict) else None
-        lanes = st.get(field) if isinstance(st, dict) else None
-        if isinstance(lanes, dict) and lanes:
-            out[obj] = lanes
-    return out
+    """{lane: whether its tag can be read now} for every lane a tag reader covers."""
+    st = status.get(SCAN_OBJECT) if isinstance(status, dict) else None
+    lanes = st.get("lanes") if isinstance(st, dict) else None
+    if not isinstance(lanes, dict):
+        return {}
+    return {lane: ready for lane, ready in lanes.items() if isinstance(ready, bool)}
 
 
 def rfid_scan_gcode(lane: Lane, readers: dict) -> str:
     """The command that reads the tag of the spool in a lane again, as the
-    lane's unit does on an insert: turning the spool past the reader where the
-    unit does that. "" when the lane has no reader."""
-    name, unit = lane.name, lane.unit
-    if not protocol.is_safe_lane_name(name):
+    lane's reader does on an insert. "" when no reader covers the lane, or its
+    read can't run now: one that turns the spool past the reader can't on the
+    lane in the toolhead."""
+    name = lane.name
+    if not protocol.is_safe_lane_name(name) or readers.get(name) is not True:
         return ""
-    channel = readers.get("AFC_U1_rfid", {}).get(name)
-    if isinstance(channel, int) and not isinstance(channel, bool):
-        return "FILAMENT_DT_UPDATE CHANNEL=%d" % channel
-    if name in readers.get("AFC_BoxTurtle_rfid", {}):
-        return "AFC_BT_RFID_STAGE LANE=" + name
-    if name in readers.get("AFC_Vivid_rfid", {}):
-        return "VIVID_RFID_READ LANE=" + name
-    unit_ok = protocol.is_safe_lane_name(unit)
-    if unit_ok and name in readers.get("AFC_OpenAMS_rfid", {}):
-        return "AFC_OAMS_RFID_SCAN UNIT=%s LANE=%s" % (unit, name)
-    kind = lane.unit_type.upper()
-    if kind.startswith("BAMBU"):
-        # The insert's pull-in and read; AFC_BAMBU_SCAN only reads, and it
-        # pulls on a spool held in a toolhead until the AMS stalls.
-        return "AFC_BAMBU_CAPSCAN LANE=" + name
-    # A V1 ACE's firmware reads the tag; an ACE 2 needs AFC's reader on the lane.
-    if unit_ok and kind.startswith("ACE") and (not kind.startswith("ACE2") or name in readers.get("AFC_ACE2_rfid", {})):
-        return "AFC_ACE_RFID_RESCAN UNIT=%s LANE=%s" % (unit, name)
-    return ""
+    return "AFC_RFID_SCAN LANE=" + name
 
 
 # ------------------------------------------------------------------ trays

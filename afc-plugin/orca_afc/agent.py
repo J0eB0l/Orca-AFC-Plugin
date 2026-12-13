@@ -881,7 +881,7 @@ class _Printer:
     chamber: str = ""                                 # the Klipper object that reads the chamber's temperature
     snapshot: object = None                           # the last AFC snapshot, for the Device tab's controls
     offered: bool = False                             # AFC's settings were checked (offers.Offers.check()) with it
-    readers: dict = field(default_factory=dict)       # RFID reader module -> {lane: slot}
+    readers: dict = field(default_factory=dict)       # lane -> its tag can be read now
     reading: set = field(default_factory=set)         # T numbers whose tag is being read
     by_unit: bool = False                             # OrcaSlicer syncs trays by the T number each reports: lay them out by AFC unit
     wide: bool = False                                # ... and reads the tray masks as 64 bits (trays.WIDE)

@@ -699,13 +699,14 @@ class DeviceTabTest(Case):
         self.fake.webhook["status:"]["AFC"]["Turtle_1"]["lane1"]["spool_id"] = 99  # another spool
         self.assertNotIn("filament_preset", self.push(3)["ams"]["ams"][0]["tray"][0])
 
-    def test_refresh_reads_the_tag_with_the_units_command(self):
+    def test_refresh_reads_the_tag_with_afc_rfid_scan(self):
+        self.fake.objects["AFC_RFID_scan"] = {"lanes": {"lane5": True}}
         self.connect()
         self.push()
         self.fake.gcode_delay = 0.5
         self.assertEqual(self.agent.command_ams_refresh_rfid(self.dev_id, 1, 0, 1, True), 0)  # T4: lane5, Bambu AMS
         self.agent._gcode.call(lambda: None, 5)
-        self.assertEqual(self.fake.scripts, ["AFC_BAMBU_CAPSCAN LANE=lane5"])
+        self.assertEqual(self.fake.scripts, ["AFC_RFID_SCAN LANE=lane5"])
         statuses = self.calls.messages("print", "push_status", 3)
         self.assertEqual(statuses[1]["ams"]["tray_reading_bits"], "10")  # the tray spins while it reads
         self.assertEqual(statuses[-1]["ams"]["tray_reading_bits"], "0")
@@ -715,11 +716,15 @@ class DeviceTabTest(Case):
         self.push()
         # Bambu's older command names the tray alone: T0 is a Box Turtle lane with no reader.
         self.assertEqual(self.agent.command_ams_refresh_rfid(self.dev_id, -1, 0, 1, True), afc_agent.ERR_CAP_NOT_AVAILABLE)
-        self.fake.objects["AFC_BoxTurtle_rfid"] = {"lane_slot_map": {"lane1": "reader0"}}
+        # A reader whose read turns the spool, with the lane in the toolhead.
+        self.fake.objects["AFC_RFID_scan"] = {"lanes": {"lane1": False}}
         self.push(2)
+        self.assertEqual(self.agent.command_ams_refresh_rfid(self.dev_id, -1, 0, 1, True), afc_agent.ERR_CAP_NOT_AVAILABLE)
+        self.fake.objects["AFC_RFID_scan"] = {"lanes": {"lane1": True}}
+        self.push(3)
         self.assertEqual(self.agent.command_ams_refresh_rfid(self.dev_id, -1, 0, 1, True), 0)
         self.agent._gcode.call(lambda: None, 5)
-        self.assertEqual(self.fake.scripts, ["AFC_BT_RFID_STAGE LANE=lane1"])
+        self.assertEqual(self.fake.scripts, ["AFC_RFID_SCAN LANE=lane1"])
 
     def cali_set(self, tray, k):
         return self.send({"print": {"command": "extrusion_cali_set", "tray_id": tray, "k_value": k, "n_coef": 1.4}})
