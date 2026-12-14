@@ -103,6 +103,10 @@ _RETRACTS = re.compile(r"[ \t]+(?:UN)?RETRACT=[^ \t;\r\n]*", re.I)
 _TEMP_LINE = re.compile(r"^[ \t]*M10[49](?=[ \t;\r\n]|$)", re.I)
 _TEMP_TOOL = re.compile(r"(?<=[ \t])T(\d+)", re.I)
 _A_PARAM = re.compile(r"[ \t]A\d", re.I)
+# Snapmaker's stock U1 tool change G-code: INDEX is a T number, and the printer runs
+# T<INDEX> when the toolhead its extruder_map_table gives for it is not the active one.
+_PREEXTRUDE_LINE = re.compile(r"^[ \t]*SM_PRINT_PREEXTRUDE_FILAMENT(?=[ \t;\r\n]|$)", re.I)
+_PREEXTRUDE_INDEX = re.compile(r"(?<=[ \t])INDEX=(\d+)", re.I)
 _START_LINE = re.compile(r"^[ \t]*(PRINT_START|START_PRINT)(?=[ \t;\r\n]|$)", re.I)
 _START_TOOL = re.compile(r"(?<=[ \t])(TOOL|INITIAL_TOOL)=(\d+)", re.I)
 _START_TEMP = re.compile(r"(?<=[ \t])T(\d+)_TEMP=", re.I)
@@ -621,6 +625,10 @@ def transform(text: str, plan: Plan, settings: FileSettings | None = None) -> Re
                 continue
         if renumber and (first in "Mm") and _TEMP_LINE.match(line):
             out.append(_renumber_temp_line(line, renumber))
+            continue
+        if renumber and first in "Ss" and _PREEXTRUDE_LINE.match(line):
+            head, sep, comment = line.partition(";")
+            out.append(_PREEXTRUDE_INDEX.sub(lambda m: "INDEX=%d" % renumber.get(int(m.group(1)), int(m.group(1))), head) + sep + comment)
             continue
         if first in "PpSs" and _START_LINE.match(line):
             out.append(_renumber_start_line(line, renumber) if renumber else line)

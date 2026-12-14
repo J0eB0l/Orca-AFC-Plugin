@@ -329,6 +329,14 @@ class TimelapseTest(unittest.TestCase):
 
 
 class RenumberTest(unittest.TestCase):
+    def test_snapmaker_preextrude_follows_the_t_line(self):
+        # The printer runs T<INDEX> for it; left at the file's number, that is another lane.
+        body = "T0\nT2\nSM_PRINT_PREEXTRUDE_FILAMENT INDEX=2 ; first use\nT1\nSM_PRINT_PREEXTRUDE_FILAMENT INDEX=1\n"
+        plan = g.Plan(tools={0: 0, 1: 1, 2: 5}, toolheads={0: 1, 1: 2, 2: 0})
+        lines = g.transform(body + config_block(), plan).text.splitlines()
+        self.assertEqual(lines[2], "SM_PRINT_PREEXTRUDE_FILAMENT INDEX=5 ; first use")
+        self.assertEqual(lines[4], "SM_PRINT_PREEXTRUDE_FILAMENT INDEX=1")
+
     def test_tool_numbers_follow_the_mapping(self):
         body = ("M104 T0 S210\nM109 S220 T1 ; wait\nM104 A1 T1 S200\n"
                 "PRINT_START TOOL=0 INITIAL_TOOL=0 T0_TEMP=210 T1_TEMP=220 BED=60\n"
