@@ -785,6 +785,12 @@ class DeviceTabTest(Case):
         self.assertEqual(self.agent.get_camera_stream_mode(), orca.printer_agent.CameraStreamMode.HTTP_SNAPSHOT)
         self.assertEqual(self.agent.get_camera_url(), self.fake.url + "/webcam/snapshot.jpg")
 
+    def test_web_interface_is_the_printers_address(self):
+        self.assertEqual(self.agent.get_printer_web_url(self.dev_id), "")
+        self.connect()
+        self.assertEqual(self.agent.get_printer_web_url(self.dev_id), self.fake.url)
+        self.assertEqual(self.agent.get_printer_web_url("someone else"), "")
+
     def test_swap_times_from_afcs_log_and_stats(self):
         self.fake.logs["klippylogs/AFC.log"] = "".join("lane1 is now loaded in toolhead t:%d\n" % v for v in (30, 31, 90))
         self.fake.afc_stats = {"average_time": {"tool_load": 9000, "tool_unload": 0, "tool_swap": 0,

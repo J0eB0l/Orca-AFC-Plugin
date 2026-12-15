@@ -2638,6 +2638,11 @@ else:
             with self._lock:
                 return printer.camera[1] if printer is not None else ""
 
+        def get_printer_web_url(self, dev_id):
+            # The Device tab's "Web interface" page (Fluidd or Mainsail): the address the printer is read from.
+            printer = self._find(str(dev_id or ""))
+            return printer.client.url if printer is not None and printer.dev_id == dev_id else ""
+
         def filament_slot_extruder_indices(self):
             # OrcaSlicer asks on its UI thread as a filament sync starts: answered from the last read.
             printer = self._current()
