@@ -54,6 +54,13 @@ class AmsTest(unittest.TestCase):
         self.assertEqual(first[0]["toolhead"], 2)
         self.assertNotIn("toolhead", first[1])  # AFC names no extruder for it
 
+    def test_toolhead_of_each_t_number(self):
+        snap = Snapshot(present=True, lanes=[loaded("lane1", 0, extruder_index=0), loaded("lane2", 1, extruder_index=0),
+                                             loaded("lane3", 2, extruder_index=1), loaded("lane5", 4)])
+        # T3 has no lane and lane5 names no extruder.
+        self.assertEqual(trays.slot_extruder_indices(snap), [0, 0, 1, -1, -1])
+        self.assertEqual(trays.slot_extruder_indices(Snapshot(present=True)), [])
+
     def test_a_lane_in_its_toolhead_shows_loaded(self):
         snap = Snapshot(present=True, current_lane="lane1", lanes=[
             loaded("lane1", 0, tool_loaded=True), loaded("lane2", 1, tool_loaded=True), loaded("lane3", 2)])
@@ -277,6 +284,11 @@ def switch_snapshot():
 
 
 class SwitchTest(unittest.TestCase):
+    def test_lanes_a_switch_moves_have_no_fixed_toolhead(self):
+        indices = trays.slot_extruder_indices(switch_snapshot())
+        self.assertEqual(len(indices), 13)
+        self.assertEqual({indices[t] for t in (4, 5, 8, 9, 12)}, {-1})
+
     def trays_by_tool(self, snap, by_unit=True):
         return {t["tool"]: t for u in trays.ams_json(snap, {}, by_unit=by_unit)["ams"] for t in u["tray"]}
 
