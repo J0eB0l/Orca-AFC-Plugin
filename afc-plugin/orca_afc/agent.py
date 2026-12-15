@@ -2644,6 +2644,12 @@ else:
             snapshot = printer.snapshot if printer is not None else None
             return trays.slot_extruder_indices(snapshot) if snapshot is not None else []
 
+        def filament_slot_extruder_choices(self):
+            # The same, with both toolheads of a lane a filament switch can move (AFC build of OrcaSlicer).
+            printer = self._current()
+            snapshot = printer.snapshot if printer is not None else None
+            return trays.slot_extruder_choices(snapshot) if snapshot is not None else []
+
         def get_filament_sync_mode(self):
             # A push with the trays makes OrcaSlicer read them again (DevFilaSystem), no pull needed.
             return orca.printer_agent.FilamentSyncMode.Subscription

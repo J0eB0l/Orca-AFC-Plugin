@@ -19,10 +19,10 @@ rewrites the file for what AFC does with it:
   held, out of the file's flush volume table times its flush multiplier, over
   the filament's cross-section. The first lane a toolhead loads, and a switch
   to a toolhead that already holds its filament, get none, so AFC purges its
-  own default length if it loads a lane there. With "Purge in prime tower" and
-  "Multi-material per toolhead" on, the AFC build of OrcaSlicer flushes the
+  own default length if it loads a lane there. With "Purge in prime tower" on and a
+  "Toolhead for each lane" list, the AFC build of OrcaSlicer flushes the
   lane changes of the prime tower's tool changes on the tower, from the
-  toolheads the trays reported at filament sync (`filament_toolhead`); such a
+  toolheads it sliced each lane on (`filament_toolhead`); such a
   change gets no PURGE_LENGTH when it is still the same lane change after the
   print dialog's mapping. Every other lane change still goes to the poop. A
   filament switch inlet holds one lane at a time, so a lane another one took
@@ -236,9 +236,9 @@ class FileSettings:
             filaments=max(len(diameters), len(colors)),
             nozzles=max(1, len(_floats(config.get("nozzle_diameter", "")))),
             adaptive_pa=_bools(config.get("adaptive_pressure_advance", "")),
-            # As Print::_make_wipe_tower plans it: a Type 2 tower, SEMM off, Multi-material per toolhead.
+            # As Print::_make_wipe_tower plans it: a Type 2 tower, SEMM off, a "Toolhead for each lane" list.
             tower_flushes=(_on(config, "enable_prime_tower") and _on(config, "purge_in_prime_tower")
-                           and _on(config, "multi_extruder_multi_material") and not single_extruder_mm
+                           and bool(config.get("lane_toolhead_map", "").strip().strip('"')) and not single_extruder_mm
                            and config.get("wipe_tower_type", "type2") != "type1"),
             sliced_toolheads=_ints(config.get("filament_toolhead", "")),
             u1=u1,

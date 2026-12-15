@@ -60,6 +60,8 @@ class AmsTest(unittest.TestCase):
         # T3 has no lane and lane5 names no extruder.
         self.assertEqual(trays.slot_extruder_indices(snap), [0, 0, 1, -1, -1])
         self.assertEqual(trays.slot_extruder_indices(Snapshot(present=True)), [])
+        self.assertEqual(trays.slot_extruder_choices(snap), [[0], [0], [1], [], []])
+        self.assertEqual(trays.slot_extruder_choices(Snapshot(present=True)), [])
 
     def test_a_lane_in_its_toolhead_shows_loaded(self):
         snap = Snapshot(present=True, current_lane="lane1", lanes=[
@@ -288,6 +290,13 @@ class SwitchTest(unittest.TestCase):
         indices = trays.slot_extruder_indices(switch_snapshot())
         self.assertEqual(len(indices), 13)
         self.assertEqual({indices[t] for t in (4, 5, 8, 9, 12)}, {-1})
+
+    def test_a_lane_a_switch_moves_lists_both_toolheads_its_own_first(self):
+        choices = trays.slot_extruder_choices(switch_snapshot())
+        self.assertEqual(len(choices), 13)
+        self.assertEqual((choices[4], choices[5]), ([4, 5], [4, 5]))  # inlet A rests on outlet A
+        self.assertEqual((choices[8], choices[9], choices[12]), ([5, 4], [5, 4], [5, 4]))  # inlet B on outlet B
+        self.assertEqual((choices[0], choices[2]), ([], []))  # the ACE names no extruder; no lane on T2
 
     def trays_by_tool(self, snap, by_unit=True):
         return {t["tool"]: t for u in trays.ams_json(snap, {}, by_unit=by_unit)["ams"] for t in u["tray"]}

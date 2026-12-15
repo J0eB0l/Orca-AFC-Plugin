@@ -459,6 +459,25 @@ def slot_extruder_indices(snapshot: Snapshot) -> list:
             for tool in range(max(by_tray) + 1)]
 
 
+def slot_extruder_choices(snapshot: Snapshot) -> list:
+    """Every toolhead (0-based) each T number can feed, from T0 to the highest
+    one a lane maps, the one it rests on first, for OrcaSlicer's "Toolhead for
+    each lane": both of a filament switch's toolheads for a lane the switch can
+    move, the one straight across from its inlet first. [] for a T number no
+    lane maps and a lane AFC names no extruder for."""
+    by_tray = lanes_by_tray(snapshot)
+    choices = []
+    for tool in range(max(by_tray) + 1 if by_tray else 0):
+        lane = by_tray.get(tool)
+        heads = switch_toolheads(snapshot, lane)
+        if heads:
+            inlet = snapshot.switch_inlet(lane.unit)
+            choices.append(heads[::-1] if inlet is not None and inlet[1] == "B" else heads)
+        else:
+            choices.append([lane.extruder_index] if lane is not None and lane.extruder_index >= 0 else [])
+    return choices
+
+
 def switch_toolheads(snapshot: Snapshot, lane: Lane | None) -> list:
     """The two toolheads the filament switch of a lane can feed it to, outlet
     A's first. Empty for a lane on no switch, and while its switch cannot

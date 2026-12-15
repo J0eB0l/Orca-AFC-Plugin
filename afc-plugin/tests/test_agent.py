@@ -224,6 +224,7 @@ class ConnectTest(Case):
         self.assertEqual(self.agent.get_name(), info.id)  # how a saved preset finds the plugin
         self.assertEqual(self.agent.get_filament_sync_mode(), "Subscription")
         self.assertEqual(self.agent.filament_slot_extruder_indices(), [])  # no printer read yet
+        self.assertEqual(self.agent.filament_slot_extruder_choices(), [])
 
 
 class ClaimTest(Case):
