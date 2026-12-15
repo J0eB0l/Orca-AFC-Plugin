@@ -400,7 +400,8 @@ TEST_CASE("Remapping paint onto a mesh with rotated triangle vertices keeps the 
     }
 
     const auto remapped = TriangleSelector::remap_painting(mesh.its, paint, rotated.its, Transform3d::Identity(), {});
-    for (int state = 1; state <= int(EnforcerBlockerType::ExtruderMax); ++state) {
+    // brush_paint's 64 strokes paint states 1 to 64, one each.
+    for (int state = 1; state <= std::min(64, int(EnforcerBlockerType::ExtruderMax)); ++state) {
         const auto [expected_area, expected_centroid] = painted_area_and_centroid(mesh, paint, EnforcerBlockerType(state));
         const auto [area, centroid]                   = painted_area_and_centroid(rotated, remapped, EnforcerBlockerType(state));
         REQUIRE(expected_area > 0.);

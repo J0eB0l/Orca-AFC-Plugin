@@ -577,7 +577,10 @@ int MoonrakerPrinterAgent::start_local_print(PrintParams params, OnUpdateStatusF
 
     if (update_fn)
         update_fn(PrintingStageSending, 0, _u8L("Starting print..."));
-    const std::string remote_path = directory.empty() ? upload_filename : directory + '/' + upload_filename;
+    // Orca: where upload_gcode put it, a "folder/name" job name in that folder.
+    const std::string upload_folder = upload_directory(upload_filename, directory);
+    const std::string remote_path   = upload_folder.empty() ? sanitize_filename(upload_filename) :
+                                                              upload_folder + '/' + sanitize_filename(upload_filename);
     if (!print_uploaded_file(params, remote_path)) {
         return BAMBU_NETWORK_ERR_PRINT_LP_PUBLISH_MSG_FAILED;
     }
@@ -2541,19 +2544,8 @@ bool MoonrakerPrinterAgent::upload_gcode(const std::string& local_path,
         return false;
     }
 
-    // A filename of "folder/name" goes in that folder of the gcodes root unless a directory is given.
-    // Sanitize both to prevent path traversal attacks.
+    // Sanitize both the folder and the name to prevent path traversal attacks.
     std::string safe_filename = sanitize_filename(filename);
-    std::string folder;
-    const std::size_t slash = filename.find_last_of("/\\");
-    if (slash != std::string::npos) {
-        std::vector<std::string> parts;
-        const std::string parent = filename.substr(0, slash);
-        boost::split(parts, parent, boost::is_any_of("/\\"));
-        for (const std::string& part : parts)
-            if (!part.empty() && part != "." && part != "..")
-                folder += (folder.empty() ? "" : "/") + part;
-    }
 
     bool        result = true;
     std::string http_error;
@@ -2563,7 +2555,7 @@ bool MoonrakerPrinterAgent::upload_gcode(const std::string& local_path,
     if (!api_key.empty()) {
         http.header("X-Api-Key", api_key);
     }
-    const std::string& upload_folder = !directory.empty() ? directory : folder;
+    const std::string upload_folder = upload_directory(filename, directory);
     if (!upload_folder.empty())
         http.form_add("path", upload_folder); // Moonraker makes the folder when it is missing
     http.form_add("root", "gcodes") // Upload to gcodes directory
@@ -2794,6 +2786,24 @@ std::string MoonrakerPrinterAgent::join_url(const std::string& base_url, const s
 
 // Sanitize filename to prevent path traversal attacks
 // Extracts only the basename, removing any path components
+std::string MoonrakerPrinterAgent::upload_directory(const std::string& filename, const std::string& directory)
+{
+    // Orca: a filename of "folder/name" goes in that folder of the gcodes root unless a directory is given.
+    if (!directory.empty())
+        return directory;
+    std::string       folder;
+    const std::size_t slash = filename.find_last_of("/\\");
+    if (slash != std::string::npos) {
+        std::vector<std::string> parts;
+        const std::string        parent = filename.substr(0, slash);
+        boost::split(parts, parent, boost::is_any_of("/\\"));
+        for (const std::string& part : parts)
+            if (!part.empty() && part != "." && part != "..")
+                folder += (folder.empty() ? "" : "/") + part;
+    }
+    return folder;
+}
+
 std::string MoonrakerPrinterAgent::sanitize_filename(const std::string& filename)
 {
     if (filename.empty()) {

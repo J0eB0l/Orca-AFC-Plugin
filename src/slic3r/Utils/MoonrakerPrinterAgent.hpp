@@ -165,6 +165,8 @@ protected:
     bool        is_numeric(const std::string& value);
     std::string normalize_base_url(bool use_ssl, const std::string& host, const std::string& port);
     std::string sanitize_filename(const std::string& filename);
+    // Orca: the folder of the gcodes root a file goes in: `directory`, else the folder a "folder/name" filename names, made safe.
+    static std::string upload_directory(const std::string& filename, const std::string& directory);
     std::string join_url(const std::string& base_url, const std::string& path) const;
     bool send_gcode_sync(const std::string& dev_id, const std::string& gcode) const;
     // Posts the request to /printer/print/start

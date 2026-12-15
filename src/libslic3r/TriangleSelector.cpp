@@ -2783,14 +2783,14 @@ static void copy_rotated_paint_tree(const std::vector<bool>& src, size_t& ibit, 
     const int side_or_state = read(2);
     write(split_sides, 2);
     if (split_sides == 0) {
-        // Leaf. State 3 and above follows in one nibble, or in two when the first one is 0b1111.
+        // Leaf. State 3 and above follows in nibbles, each 0b1111 calling for one more (serialize()).
         write(side_or_state, 2);
-        if (side_or_state == 3) {
-            const int nibble = read(4);
-            write(nibble, 4);
-            if (nibble == 0b1111)
-                write(read(4), 4);
-        }
+        if (side_or_state == 3)
+            for (int nibble = 0b1111, count = 0; nibble == 0b1111 && ibit + 4 <= src.size() &&
+                                                 count <= int(EnforcerBlockerType::ExtruderMax) / 0b1111; ++count) {
+                nibble = read(4);
+                write(nibble, 4);
+            }
     } else if (split_sides < 3) {
         // The children start at the special side, so moving the special side keeps them as they are.
         write((side_or_state - rotation + 3) % 3, 2);

@@ -1303,7 +1303,7 @@ TEST_CASE("A job named folder/name is stored in that folder of the gcodes root",
     CHECK(upload.find("filename=\"" + file_name + "\"") != std::string::npos);
     CHECK(upload.find("name=\"path\"") != std::string::npos);
     CHECK(upload.find(folder) != std::string::npos);
-    CHECK(printer.script() == "SDCARD_PRINT_FILE FILENAME=\"" + folder + "/" + file_name + "\"");
+    CHECK(printer.print_start() == nlohmann::json{{"filename", folder + "/" + file_name}});
 }
 
 TEST_CASE("A file that is not a 3MF is uploaded as it is, named after the job when there is one", "[MoonrakerPrinterAgent][Upload]")
