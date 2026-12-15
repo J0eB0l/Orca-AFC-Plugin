@@ -570,6 +570,19 @@ std::optional<PluginCapabilityRef> PluginManager::resolve_capability_ref(const s
     return PluginCapabilityRef{identity, capability_name, descriptor.cloud_uuid()};
 }
 
+PluginCapabilityRef PluginManager::current_local_ref(const PluginCapabilityRef& ref, PluginCapabilityType type) const
+{
+    if (!ref.uuid.empty())
+        return ref;
+    PluginDescriptor descriptor;
+    if (try_get_plugin_descriptor(ref.name, descriptor) && descriptor.has_local_package())
+        return ref;
+    if (const std::optional<PluginCapabilityRef> current = resolve_capability_ref(ref.capability_name, type);
+        current && current->uuid.empty())
+        return *current;
+    return ref;
+}
+
 std::string PluginManager::get_storage_dir(const std::string& plugin_key) const
 {
     namespace fs = boost::filesystem;

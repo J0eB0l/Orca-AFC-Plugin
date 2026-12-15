@@ -193,6 +193,11 @@ public:
     // The "name;uuid;capability" reference for a loaded capability, as stored in a preset's
     // "plugins" manifest; std::nullopt when no loaded package provides it.
     std::optional<PluginCapabilityRef> resolve_capability_ref(const std::string& capability_name, PluginCapabilityType type) const;
+    // A local plugin is keyed by its file name, which changes when the same plugin is installed from
+    // a file of another name (orca_afc(5).whl, then orca_afc.whl). A stored local reference whose
+    // package is no longer installed is moved to the loaded package that now provides the capability;
+    // any other reference is returned as it is.
+    PluginCapabilityRef current_local_ref(const PluginCapabilityRef& ref, PluginCapabilityType type = PluginCapabilityType::Unknown) const;
     // Per-plugin storage directory under orca_plugins/plugin_data, created if missing. Throws
     // std::runtime_error if the plugin is unregistered, the key is invalid, or (cloud plugins)
     // no user is logged in yet.
@@ -486,7 +491,7 @@ void execute_capabilities_from_refs(const ConfigOptionStrings& capabilities,
             for (const std::string& plugin_ref : plugins->values) {
                 auto parsed = Slic3r::parse_capability_ref(plugin_ref);
                 if (parsed && parsed->capability_name == capability) {
-                    ref = std::move(parsed);
+                    ref = plugin_mgr.current_local_ref(*parsed, type);
                     break;
                 }
             }

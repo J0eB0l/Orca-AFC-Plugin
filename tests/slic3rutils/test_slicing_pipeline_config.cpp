@@ -204,3 +204,43 @@ TEST_CASE("slicing-pipeline dispatch runs a selected capability missing from the
 
     manager.unload_plugin("ConfigProbe");
 }
+
+TEST_CASE("slicing-pipeline dispatch runs a capability whose manifest names a copy installed under another file name", "[slicing_pipeline][Python]")
+{
+    ScopedPluginManager plugin_system;
+    if (!plugin_system.initialized)
+        SKIP("Bundled Python interpreter unavailable: " + PythonInterpreter::instance().last_error());
+
+    ScopedDataDir data_dir_guard("pipeline-renamed-copy");
+    PluginManager& manager = PluginManager::instance();
+    load_config_probe(manager);
+
+    // Saved while the plugin was installed from "ConfigProbe(5).whl", whose key is gone from this machine.
+    const PluginCapabilityRef stored{"ConfigProbe_5_", "ConfigEcho", ""};
+    CHECK(manager.current_local_ref(stored).name == "ConfigProbe");
+    CHECK(manager.current_local_ref({"ConfigProbe_5_", "OtherEcho", ""}).name == "ConfigProbe_5_");
+
+    {
+        PythonGILState gil;
+        REQUIRE(static_cast<bool>(gil));
+        pybind11::module_ orca = pybind11::module_::import("orca");
+        if (pybind11::hasattr(orca, "_probe_config"))
+            pybind11::delattr(orca, "_probe_config");
+    }
+
+    Print print;
+    Model model;
+    auto  config = DynamicPrintConfig::full_print_config();
+    config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings({"ConfigEcho"}));
+    config.set_key_value("plugins", new ConfigOptionStrings({"ConfigProbe_5_;;ConfigEcho"}));
+    init_print({cube(20)}, print, model, config);
+    print.process();
+
+    {
+        PythonGILState gil;
+        REQUIRE(static_cast<bool>(gil));
+        CHECK(pybind11::hasattr(pybind11::module_::import("orca"), "_probe_config"));
+    }
+
+    manager.unload_plugin("ConfigProbe");
+}
