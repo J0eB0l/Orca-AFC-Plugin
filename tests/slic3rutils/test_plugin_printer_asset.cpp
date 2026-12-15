@@ -515,6 +515,40 @@ TEST_CASE("A printer preset names its pack in its own manifest, and an inactive 
     CHECK_FALSE(has_inactive_plugins());
 }
 
+TEST_CASE("A local manifest entry left by a copy installed under another file name resolves to the installed pack",
+          "[PluginPrinterAsset][PluginResolver][Python]")
+{
+    ScopedPluginManager plugin_system;
+    if (!plugin_system.initialized)
+        SKIP("Bundled Python interpreter unavailable: " + PythonInterpreter::instance().last_error());
+
+    ScopedDataDir     data_dir_guard("asset-renamed-copy");
+    const std::string plugin_key = load_voron_pack(data_dir_guard);
+
+    // Saved while the pack was installed from "Voron_Bed(5).whl", whose key is gone from this machine.
+    const PluginCapabilityRef stored{"Voron_Bed_5_", "Voron Bed", ""};
+    const PluginCapabilityRef current = PluginManager::instance().current_local_ref(stored);
+    CHECK(current.name == plugin_key);
+    CHECK(current.capability_name == "Voron Bed");
+    // A key that is still installed, and a capability no loaded pack provides, stay as stored.
+    CHECK(PluginManager::instance().current_local_ref(current).name == plugin_key);
+    CHECK(PluginManager::instance().current_local_ref({"Voron_Bed_5_", "Other Bed", ""}).name == "Voron_Bed_5_");
+
+    std::unique_ptr<DynamicPrintConfig> config(DynamicPrintConfig::new_from_defaults_keys(Preset::printer_options()));
+    config->set_key_value("bed_custom_model", new ConfigOptionString(make_printer_asset_ref(plugin_key, "bed.stl")));
+    config->set_key_value("printer_asset_plugins", new ConfigOptionStrings({"Voron Bed"}));
+    config->set_key_value("printer_plugins", new ConfigOptionStrings({"Voron_Bed_5_;;Voron Bed"}));
+    Preset printer(Preset::TYPE_PRINTER, "Voron with an old pack entry");
+    printer.config = *config;
+    refresh_missing_plugins(Preset::TYPE_PRINTER, printer.config.option<ConfigOptionStrings>("printer_plugins"), &printer);
+    CHECK_FALSE(has_missing_plugins());
+    CHECK_FALSE(has_inactive_plugins());
+    CHECK(capabilities_in_use(Preset::TYPE_PRINTER, printer).size() == 1);
+
+    refresh_missing_plugins(Preset::TYPE_PRINTER, nullptr);
+    REQUIRE(PluginManager::instance().unload_plugin(plugin_key));
+}
+
 TEST_CASE("A pack whose get_asset_dir raises or leaves the plugin folder provides no files",
           "[PluginPrinterAsset][Python]")
 {

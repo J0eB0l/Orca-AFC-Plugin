@@ -138,7 +138,8 @@ namespace {
 // to configure.
 void collect_capabilities_in_use(Preset::Type type, const Preset& preset, std::vector<PluginCapabilityId>& out)
 {
-    for (const PluginCapabilityRef& ref : referenced_capabilities(type, preset)) {
+    for (const PluginCapabilityRef& stored_ref : referenced_capabilities(type, preset)) {
+        const PluginCapabilityRef ref = PluginManager::instance().current_local_ref(stored_ref);
         // Cloud plugins resolve by UUID, local plugins by plugin_key.
         const std::string key = ref.uuid.empty() ? ref.name : ref.uuid;
         if (key.empty())
@@ -278,9 +279,10 @@ void refresh_missing_plugins(Preset::Type type, const ConfigOptionStrings* manif
 
     PluginManager& mgr = PluginManager::instance();
     for (const std::string& entry : manifest->values) {
-        const auto ref = parse_capability_ref(entry);
+        auto ref = parse_capability_ref(entry);
         if (!ref)
             continue;
+        ref = mgr.current_local_ref(*ref);
 
         // Cloud plugins resolve by UUID, local plugins by plugin_key (the first field).
         const std::string key = ref->uuid.empty() ? ref->name : ref->uuid;
