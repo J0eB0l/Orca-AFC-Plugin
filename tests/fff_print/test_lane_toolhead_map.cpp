@@ -238,6 +238,27 @@ TEST_CASE("The flush length of a filament change is taken from the filament last
     CHECK(replayed.changes_to_a_loaded_toolhead == 1);
 }
 
+TEST_CASE("Multi-material per toolhead takes the flush lengths of the lane toolhead map", "[lane_toolhead_map]")
+{
+    const std::vector<int> &toolhead_of    = two_lanes_on_toolhead_1_values;
+    const int               first_filament = 3;
+    const std::vector<int>  changes{ 2, 1, 5, 2, 3, 1, 4 };
+
+    DynamicPrintConfig config = lane_printer_config(two_lanes_on_toolhead_1);
+    config.set_key_value("multi_extruder_multi_material", new ConfigOptionBool(true));
+    config.set_key_value("multi_extruder_multi_material_filament_count", new ConfigOptionInt(filament_count));
+
+    Print             print;
+    Model             model;
+    const std::string gcode = slice_with_filament_changes(print, model, config, first_filament, changes);
+
+    const std::vector<FilamentChange> emitted = filament_changes(gcode);
+    REQUIRE(emitted.size() == changes.size() + 1);
+    const ReplayedChanges replayed = check_flush_lengths(emitted, toolhead_of);
+    // A change to a toolhead that still holds its filament flushes nothing.
+    CHECK(replayed.changes_to_a_loaded_toolhead == 1);
+}
+
 TEST_CASE("The first tool of a print flushes for the other filament of its toolhead", "[lane_toolhead_map]")
 {
     Print print;

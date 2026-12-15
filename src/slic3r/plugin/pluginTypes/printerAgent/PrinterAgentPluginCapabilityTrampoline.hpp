@@ -11,6 +11,7 @@
 #include <functional>
 #include <pybind11/cast.h>
 #include <pybind11/pytypes.h>
+#include <pybind11/stl.h>
 #include <boost/log/trivial.hpp>
 #include <slic3r/plugin/PluginAuditManager.hpp>
 #include "slic3r/plugin/PluginManager.hpp"
@@ -27,6 +28,7 @@
 #include <thread>
 
 #include <type_traits>
+#include <vector>
 
 // IPrinterAgent reports failure through its return values and its callers do not catch, so nothing
 // the plugin does may leave the trampoline as an exception: a Python raise, a missing override or a
@@ -205,6 +207,11 @@ public:
     bool fetch_filament_info(std::string dev_id, FilamentSyncMode sync_mode) override
     {
         ORCA_PY_AGENT_OVERRIDE_DEFAULT(bool, fetch_filament_info, dev_id, sync_mode);
+    }
+
+    std::vector<int> filament_slot_extruder_indices() const override
+    {
+        ORCA_PY_AGENT_OVERRIDE_DEFAULT(std::vector<int>, filament_slot_extruder_indices);
     }
 
     int check_cert() override

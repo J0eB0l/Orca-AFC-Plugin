@@ -71,7 +71,7 @@ Agent make_agent(const std::string& body)
 const std::string OPERATIONS[] = {"get_agent_info", "disconnect_printer", "start_discovery", "get_user_selected_machine",
                                   "supports_upload_directories",
                                   "get_filament_sync_mode", "install_device_cert", "start_local_print", "request_bind_ticket",
-                                  "get_printer_web_url"};
+                                  "get_printer_web_url", "filament_slot_extruder_indices"};
 
 // What NetworkAgent answers when no printer agent is set.
 void check_answers_like_no_agent(IPrinterAgent& agent)
@@ -89,6 +89,7 @@ void check_answers_like_no_agent(IPrinterAgent& agent)
     CHECK(agent.request_bind_ticket(&ticket) == -1);
     CHECK(ticket == "untouched");
     CHECK(agent.get_printer_web_url("dev").empty());
+    CHECK(agent.filament_slot_extruder_indices().empty());
 }
 
 std::string define_all(const std::string& signature_tail, const std::string& statement)
@@ -173,6 +174,7 @@ TEST_CASE("A working printer agent's answers reach the host unchanged", "[Plugin
                             "    def get_user_selected_machine(self): return 'machine'\n"
                             "    def get_filament_sync_mode(self): return orca.printer_agent.FilamentSyncMode.Pull\n"
                             "    def supports_upload_directories(self): return True\n"
+                            "    def filament_slot_extruder_indices(self): return [0, 0, 1, -1]\n"
                             "    def get_printer_web_url(self, dev_id): return 'http://' + dev_id\n"
                             "    def request_bind_ticket(self): return (3, 'ticket')\n"
                             "    def bind_detect(self, dev_ip, sec_link, detect):\n"
@@ -189,6 +191,7 @@ TEST_CASE("A working printer agent's answers reach the host unchanged", "[Plugin
     CHECK(agent->get_user_selected_machine() == "machine");
     CHECK(agent->get_filament_sync_mode() == FilamentSyncMode::pull);
     CHECK(agent->supports_upload_directories());
+    CHECK(agent->filament_slot_extruder_indices() == std::vector<int>{0, 0, 1, -1});
     CHECK(agent->get_printer_web_url("printer") == "http://printer");
     CHECK(agent->request_bind_ticket(&ticket) == 3);
     CHECK(ticket == "ticket");
