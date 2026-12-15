@@ -6740,9 +6740,18 @@ void Sidebar::update_lane_toolhead_map_from_printer()
         return;
     const int toolhead_count = int(nozzle_diameter->size());
 
-    // Orca: a slot behind a filament switch reports both of its toolheads.
-    const std::vector<std::vector<int>> extruders_of_slot = agent->filament_slot_extruder_choices();
-    const std::string                   reported = lane_toolhead_map_from_extruder_choices(extruders_of_slot, toolhead_count);
+    // Orca: a slot behind a filament switch reports both of its toolheads. A T number no lane maps reports none, and
+    // the list goes on past the printer's T numbers to every filament of the project: such a slot prints where it
+    // would with no list, filament n on toolhead n, past the toolheads on the first one, so one unmapped T number
+    // does not keep the rest of the list from the printer.
+    std::vector<std::vector<int>> extruders_of_slot = agent->filament_slot_extruder_choices();
+    if (extruders_of_slot.empty())
+        return;
+    extruders_of_slot.resize(std::max(extruders_of_slot.size(), preset_bundle.filament_presets.size()));
+    for (size_t slot = 0; slot < extruders_of_slot.size(); ++slot)
+        if (extruders_of_slot[slot].empty())
+            extruders_of_slot[slot] = { slot < size_t(toolhead_count) ? int(slot) : 0 };
+    const std::string reported = lane_toolhead_map_from_extruder_choices(extruders_of_slot, toolhead_count);
     if (reported.empty())
         return;
 
