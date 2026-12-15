@@ -1,7 +1,7 @@
 # AFC suggested spool layout
 
-On an AFC printer with several toolheads, each fed by its own lanes (Multi-material per toolhead), a
-filament prints on the toolhead its lane feeds. Which lane holds which spool therefore decides how
+On an AFC printer with several toolheads, each fed by its own lanes (the printer's "Toolhead for each lane"
+list, `lane_toolhead_map`), a filament prints on the toolhead its lane feeds. Which lane holds which spool therefore decides how
 often each toolhead changes lanes. The suggested spool layout regroups a sliced plate's filaments
 onto the toolheads, picks a lane for each, lists the spools to move, and once they are moved writes
 the lanes back to AFC so nothing has to be scanned or typed in again. A printer with one toolhead has
@@ -99,9 +99,11 @@ toolhead (`picked_toolheads` in `SelectMachine.cpp`) instead of slicing again fo
 now. The print file then sends each lane to its toolhead (the agent's `AFC_BRIDGEBOX_SWITCH_ASSIGN`
 lines).
 
-The slice does the same with the spools where they are. A filament sync keeps each slot's inlet and the
-other toolhead its switch reaches with the project (`filament_switch_inlet`, `filament_switch_toolhead`,
-beside `filament_toolhead`), and `ToolOrdering::get_recommended_filament_maps` puts each such filament on
+The slice does the same with the spools where they are. A filament sync writes the list the printer agent
+reports (`filament_slot_extruder_choices`): a lane behind a switch lists both toolheads, the one it rests on
+first, as in `1,2|3,3|2,4`. `switcher_lanes` reads each lane's own and other toolhead from it, and its inlet: the
+lanes of one pair of toolheads that rest on different ones come through the two inlets of one switch. Then
+`ToolOrdering::get_recommended_filament_maps` puts each such filament on
 whichever of its two toolheads wastes the least filament (`AFCLayout::switch_in_place` with
 `Print::lane_change_volumes`): the flushing volumes, a prime on the prime tower for each tool change when the
 print has one, and a prime (`prime_volume`) for each lane loaded back into the nozzle that last printed it, a
@@ -118,8 +120,8 @@ other toolhead and says whether that saves filament or time. When none moves and
 with a lane still loaded where an earlier print put it or put there by hand, the box says that instead. The
 printer puts a lane a print moved back on its own toolhead once that print is over and the lane is unloaded.
 A layout synced from the dialog names the toolheads itself, and so do trays picked in the print dialog that
-need another slice. Those filaments then stay on the toolhead named (`filament_switch_toolhead` cleared)
-until the filaments are synced again.
+need another slice. Their entries in the list then name that toolhead alone (`pin_lane_toolheads`) until the
+filaments are synced again.
 
 With the project's `filament_switch_by_layer` (Move lanes between tools by layer, under Save filament and
 Save time), a lane can also print on its other toolhead for some layers and come back.
@@ -159,4 +161,4 @@ it (Spoolman spool, material, color, weight, temperatures) and what the lane its
 layout was suggested. The agent writes the spool to the lane and maps the T number to it. A lane that
 knows a spool it did not know then read it from a tag, and keeps it. A lane AFC sees nothing in yet
 is left alone, and the dialog says so before sending. The plate is then sliced again with each
-filament on its new toolhead (`filament_toolhead`, `Plater::apply_filament_toolheads`).
+filament on its new toolhead (its entry in the list, `Plater::apply_filament_toolheads`).

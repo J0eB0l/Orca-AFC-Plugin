@@ -2205,28 +2205,22 @@ TEST_CASE("effective_physical_extruder_map - degenerate nozzle count still yield
 
 TEST_CASE("A filament's nozzle diameter is the nozzle of the toolhead it prints on", "[Config]")
 {
-    // Three toolheads with 0.4, 0.6 and 0.8 nozzles, fed by a filament switcher; filament 1 sits on
-    // a lane of toolhead 3, filament 2's lane toolhead is unknown and the manual map puts it on toolhead 2.
+    // Three toolheads with 0.4, 0.6 and 0.8 nozzles and a "Toolhead for each lane" list, which writes the
+    // toolhead of each lane into the manual map (apply_lane_toolhead_map).
     PrintConfig config;
-    config.nozzle_diameter.values              = {0.4, 0.6, 0.8};
-    config.multi_extruder_multi_material.value = true;
-    config.filament_toolhead.values            = {2, -1, -1};
-    config.filament_map.values                 = {1, 2, 1};
-    config.filament_map_mode.value             = fmmManual;
+    config.nozzle_diameter.values  = {0.4, 0.6, 0.8};
+    config.lane_toolhead_map.value = "3,2,1";
+    config.filament_map.values     = {3, 2, 1};
+    config.filament_map_mode.value = fmmManual;
 
     CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
     CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
     CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
 
-    SECTION("in the automatic map mode filament n prints on extruder n unless its lane names a toolhead")
+    SECTION("without the list filament n is extruder n")
     {
-        config.filament_map_mode.value = fmmAutoForFlush;
-        CHECK_THAT(nozzle_diameter_for_filament(config, 2, false), Catch::Matchers::WithinAbs(0.6, 1e-9));
-        CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
-    }
-    SECTION("without a filament switcher filament n is extruder n")
-    {
-        config.multi_extruder_multi_material.value = false;
+        config.lane_toolhead_map.value = "";
         CHECK_THAT(nozzle_diameter_for_filament(config, 1, false), Catch::Matchers::WithinAbs(0.4, 1e-9));
+        CHECK_THAT(nozzle_diameter_for_filament(config, 3, false), Catch::Matchers::WithinAbs(0.8, 1e-9));
     }
 }

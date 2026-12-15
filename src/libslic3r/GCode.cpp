@@ -492,8 +492,9 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             coordf_t current_z        = gcodegen.layer() ? gcodegen.layer()->print_z : gcodegen.writer().get_position().z();
             const auto& tool_ordering = gcodegen.m_print->tool_ordering();
             const auto& cfg           = gcodegen.config();
-            // Filaments that a lane toolhead map puts on one toolhead share its heater.
-            const std::vector<int> filament_toolheads = active_lane_toolhead_map(cfg);
+            // Filaments that a lane toolhead map puts on one toolhead share its heater. Orca: the toolhead each
+            // prints on (filament_map, which a filament switch lane's move updates), not the one its lane rests on.
+            const std::vector<int> filament_toolheads = active_lane_toolhead_map(cfg).empty() ? std::vector<int>() : cfg.filament_map.values;
             auto heater_of = [&](unsigned int filament_id) {
                 return filament_id < filament_toolheads.size() ? filament_toolheads[filament_id] - 1 :
                        imex_physical_heater_for(cfg.is_imex.value, cfg.physical_extruder_map, int(filament_id));
@@ -8547,8 +8548,6 @@ void GCode::append_full_config(const Print &print, std::string &str)
         "deretract_speed_extruder_change"sv,
         // Orca: what the slice routes a filament switch's lanes by. The file says where each lane prints in
         // filament_toolhead, so these stay out and the config block keeps the lines it had.
-        "filament_switch_inlet"sv,
-        "filament_switch_toolhead"sv,
         "filament_switch_save_time"sv,
         "filament_switch_by_layer"sv,
         // farthest_point_timelapse is a newly-registered printer key (corexy-only timelapse refinement).
@@ -11567,7 +11566,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     float filament_area = float((M_PI / 4.f) * pow(m_config.filament_diameter.get_at(new_filament_id), 2));
     // Flush volume for a toolhead whose filament from before the print is unknown.
     auto flush_volume_from_unknown_filament = [&]() -> float {
-        const std::vector<int> lane_toolheads = active_lane_toolhead_map(m_config);
+        // Orca: the toolheads the filaments print on, so a filament switch lane counts where it was sent.
+        const std::vector<int> lane_toolheads = active_lane_toolhead_map(m_config).empty() ? std::vector<int>() : m_config.filament_map.values;
         if (lane_toolheads.empty())
             return 0.f;
         return float(lane_flush_volume_from_unknown_filament(lane_flush_settings(m_config), lane_toolheads, new_extruder_id, new_filament_id));
@@ -11596,16 +11596,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
 
         //During the filament change, the extruder will extrude an extra length of grab_length for the corresponding detection, so the purge can reduce this length.
         float grab_purge_volume = m_config.grab_length.get_at(new_extruder_id) * 2.4;
-        if (m_config.multi_extruder_multi_material.value && active_lane_toolhead_map(m_config).empty()) {
-            // Orca: Multi-material per toolhead without "Toolhead for each lane": Orca cannot tell which
-            // toolhead a filament's lane feeds, so it must not zero the purge for what it takes for a
-            // toolhead change. Emit the purge from the previous filament to the new one and leave it to
-            // the printer's MMU firmware to skip it on a real toolhead change. With the list set, the
-            // per-toolhead flush below applies.
-            wipe_volume = flush_matrix[old_filament_id * number_of_extruders + new_filament_id];
-            wipe_volume *= m_config.flush_multiplier.get_at(new_extruder_id);
-        }
-        else if (old_extruder_id != new_extruder_id) {
+        if (old_extruder_id != new_extruder_id) {
             //calc flush volume between the same extruder id
             int old_filament_id_in_new_extruder = m_writer.filament(new_extruder_id) != nullptr ? m_writer.filament(new_extruder_id)->id() : -1;
             if (old_filament_id_in_new_extruder == -1)

@@ -237,7 +237,7 @@ private:
     // Orca: an AFC printer's used filaments by the toolhead each prints on, and the toolheads' nozzle sizes
     std::vector<std::vector<ExtruderFilament>> m_toolhead_filaments;
     std::vector<double>                        m_toolhead_nozzles;
-    // ... and whether its toolheads take lanes of their own (Multi-material per toolhead), which the
+    // ... and whether its toolheads take lanes of their own (a "Toolhead for each lane" list), which the
     // suggested spool layout needs.
     bool                                       m_toolhead_lanes{false};
     // ... and its filament switch: the used filaments the slice sent to the other toolhead their switch reaches

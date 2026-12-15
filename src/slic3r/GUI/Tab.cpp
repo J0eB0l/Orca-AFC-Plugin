@@ -2644,47 +2644,8 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         }
     }
 
-    if (opt_key == "single_extruder_multi_material" || opt_key == "extruders_count" || opt_key == "multi_extruder_multi_material" || opt_key == "lane_toolhead_map")
+    if (opt_key == "single_extruder_multi_material" || opt_key == "extruders_count" || opt_key == "lane_toolhead_map")
         update_wiping_button_visibility();
-
-    // Orca: toggling the hybrid MMU gate enables/disables the add-filament and flushing-volume
-    // buttons, mirroring how SEMM does. Refresh the sidebar and print tab so the UI updates live.
-    if (opt_key == "multi_extruder_multi_material") {
-        // Orca: when enabling the gate, seed the declared filament count to at least the toolhead
-        // count so the spinbox shows a meaningful starting value instead of the default 1.
-        if (m_config->opt_bool("multi_extruder_multi_material")) {
-            const size_t extruders_count = m_config->option<ConfigOptionFloats>("nozzle_diameter")->size();
-            if ((size_t) m_config->opt_int("multi_extruder_multi_material_filament_count") < extruders_count) {
-                DynamicPrintConfig new_conf = *m_config;
-                new_conf.set_key_value("multi_extruder_multi_material_filament_count", new ConfigOptionInt((int) extruders_count));
-                load_config(new_conf);
-            }
-        }
-        wxGetApp().sidebar().show_SEMM_buttons();
-        wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
-    }
-
-    // Orca: changing the declared MMU filament count resizes the filament list live (clamped to at
-    // least the number of toolheads). This touches presets and other tabs, so it MUST run deferred
-    // via CallAfter (mirroring the extruders_count handler) — doing it synchronously inside this
-    // value-change callback re-enters config/preset updates and corrupts state.
-    if (opt_key == "multi_extruder_multi_material_filament_count" && m_config->opt_bool("multi_extruder_multi_material")) {
-        wxTheApp->CallAfter([this]() {
-            if (!m_config->opt_bool("multi_extruder_multi_material"))
-                return;
-            const size_t extruders_count = m_config->option<ConfigOptionFloats>("nozzle_diameter")->size();
-            int declared = m_config->opt_int("multi_extruder_multi_material_filament_count");
-            // The filament count must never be fewer than the toolhead count. If the user tries to set
-            // it lower, silently clamp the stored value back up (no error dialog).
-            if (declared < (int) extruders_count) {
-                declared = (int) extruders_count;
-                DynamicPrintConfig new_conf = *m_config;
-                new_conf.set_key_value("multi_extruder_multi_material_filament_count", new ConfigOptionInt(declared));
-                load_config(new_conf);
-            }
-            wxGetApp().sidebar().set_filament_count((size_t) declared);
-        });
-    }
 
     // The Flushing volumes button and the print settings follow whether a toolhead is shared by several filament slots.
     if (opt_key == "lane_toolhead_map") {
@@ -3016,10 +2977,10 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
     // of tools must not add or delete filament slots. Add/delete live in the sidebar (with their
     // own >= 1 and MAXIMUM_EXTRUDER_NUMBER bounds) and only the user changes the slot list.
 
-    //Orca: disable purge_in_prime_tower if single_extruder_multi_material is disabled, unless Multi-material per toolhead
-    // is on: it then flushes a toolhead's lane changes on the tower.
-    if ((opt_key == "single_extruder_multi_material" || opt_key == "multi_extruder_multi_material") &&
-        !m_config->opt_bool("single_extruder_multi_material") && !m_config->opt_bool("multi_extruder_multi_material")) {
+    //Orca: disable purge_in_prime_tower if single_extruder_multi_material is disabled, unless a "Toolhead for each lane"
+    // list is set: it then flushes a toolhead's lane changes on the tower.
+    if ((opt_key == "single_extruder_multi_material" || opt_key == "lane_toolhead_map") &&
+        !m_config->opt_bool("single_extruder_multi_material") && active_lane_toolhead_map(*m_config).empty()) {
         DynamicPrintConfig new_conf = *m_config;
         new_conf.set_key_value("purge_in_prime_tower", new ConfigOptionBool(false));
         m_config_manipulation.apply(m_config, &new_conf);
@@ -6710,11 +6671,6 @@ if (is_marlin_flavor)
                 }
             });
         };
-        // Orca: gate for the hybrid multi-toolhead + filament switcher (MMU) workflow.
-        // Visibility is managed in toggle_options(): only shown when SEMM is off and extruders_count > 1.
-        optgroup->append_single_option_line("multi_extruder_multi_material", "printer_multimaterial_setup#multi-extruder-multi-material");
-        // Orca: declared total filament count for the MMU. Visible only when the hybrid gate is on.
-        optgroup->append_single_option_line("multi_extruder_multi_material_filament_count", "printer_multimaterial_setup#multi-extruder-multi-material");
         optgroup->append_single_option_line("lane_toolhead_map", "printer_multimaterial_setup#toolhead-for-each-lane");
         optgroup->append_single_option_line("manual_filament_change", "printer_multimaterial_setup#manual-filament-change");
         optgroup->append_single_option_line("bed_temperature_formula", "printer_basic_information_advanced#bed-temperature-type");
@@ -7478,9 +7434,9 @@ void TabPrinter::toggle_options()
         }
         toggle_option("extruders_count", !bSEMM, -1, _L("Extruder count cannot be edited in single extruder multimaterial mode."));
         toggle_option("manual_filament_change", bSEMM, -1, _L("Enable single extruder multimaterial mode to use manual filament changes."));
-        // Orca: with Multi-material per toolhead it flushes a toolhead's lane changes on the tower.
-        toggle_option("purge_in_prime_tower", (bSEMM || m_config->opt_bool("multi_extruder_multi_material")) && supports_wipe_tower_2, -1,
-            _L("Enable single extruder multimaterial mode or Multi-material per toolhead, with wipe tower Type 2 on a non-Bambu printer, to use this setting."));
+        // Orca: with a "Toolhead for each lane" list it flushes a toolhead's lane changes on the tower.
+        toggle_option("purge_in_prime_tower", (bSEMM || !active_lane_toolhead_map(*m_config).empty()) && supports_wipe_tower_2, -1,
+            _L("Enable single extruder multimaterial mode or set \"Toolhead for each lane\", with wipe tower Type 2 on a non-Bambu printer, to use this setting."));
 
         for (auto el : {"afc_swap_times", "afc_spool_check", "afc_sync_shelf", "afc_toolhead_check", "afc_keep_off_spots", "afc_unit_order"})
             toggle_line(el, m_config->opt_bool("afc_enabled"));
@@ -7548,21 +7504,6 @@ void TabPrinter::toggle_options()
         toggle_option("tool_change_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
         toggle_option("wait_for_temp_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
 
-        // Orca: the hybrid multi-toolhead + filament switcher (MMU) gate only applies to a multi-extruder
-        // printer that is NOT in single-nozzle mode. Hide it otherwise to avoid contradictory setups.
-        const bool show_memm = !bSEMM && extruders_count > 1;
-        toggle_line("multi_extruder_multi_material", show_memm);
-        if (!show_memm && m_config->opt_bool("multi_extruder_multi_material")) {
-            DynamicPrintConfig new_conf = *m_config;
-            new_conf.set_key_value("multi_extruder_multi_material", new ConfigOptionBool(false));
-            load_config(new_conf);
-        }
-        // Orca: the declared MMU filament count only applies once the hybrid gate is on.
-        const bool memm_on = show_memm && m_config->opt_bool("multi_extruder_multi_material");
-        toggle_line("multi_extruder_multi_material_filament_count", memm_on);
-        // NB: the count is floored at the toolhead count on enable (gate handler) and on edit (deferred,
-        // in on_value_change). We intentionally do NOT mutate config here: toggle_options runs inside
-        // update(), and a re-entrant load_config from here can corrupt preset state.
         toggle_line("lane_toolhead_map", !bSEMM && extruders_count > 1, -1,
                     _L("Use multiple extruders and disable single extruder multimaterial mode."));
     }

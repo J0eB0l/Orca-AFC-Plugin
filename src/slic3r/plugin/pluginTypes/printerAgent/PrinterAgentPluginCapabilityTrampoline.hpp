@@ -214,6 +214,11 @@ public:
         ORCA_PY_AGENT_OVERRIDE_DEFAULT(std::vector<int>, filament_slot_extruder_indices);
     }
 
+    std::vector<std::vector<int>> filament_slot_extruder_choices() const override
+    {
+        ORCA_PY_AGENT_OVERRIDE_DEFAULT(std::vector<std::vector<int>>, filament_slot_extruder_choices);
+    }
+
     int check_cert() override
     {
         ORCA_PY_AGENT_OVERRIDE(int, check_cert);

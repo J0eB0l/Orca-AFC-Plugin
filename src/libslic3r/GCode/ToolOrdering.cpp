@@ -1836,8 +1836,8 @@ static std::vector<int> apply_master_extruder_preference(const FilamentGroupCont
     return nozzle_ret;
 }
 
-// Orca: with Multi-material per toolhead, a filament whose lane is behind a filament switch prints on the other
-// toolhead the switch reaches (filament_switch_toolhead, from AFC) when that wastes less filament, or with
+// Orca: a filament whose lane is behind a filament switch prints on the other toolhead the switch reaches (the
+// second its "Toolhead for each lane" entry lists, switcher_lanes()) when that wastes less filament, or with
 // filament_switch_save_time when the print is shorter for it: the flushes that skips against the tool changes it
 // adds, and the lane changes either way, an inlet holding one filament at a time (AFCLayout::switch_in_place).
 // Counted in filament, a lane change wastes only the prime of the lane loaded back; in time it also unloads and
@@ -1856,9 +1856,10 @@ static void route_switch_lanes(const Print& print, const std::vector<std::vector
     if (!print.routes_switch_lanes())
         return;
     const PrintConfig&      config = print.config();
-    const std::vector<int>& own    = config.filament_toolhead.values;
-    const std::vector<int>& other  = config.filament_switch_toolhead.values;
-    const std::vector<int>& inlets = config.filament_switch_inlet.values;
+    const SwitcherLanes     lanes  = switcher_lanes(config);
+    const std::vector<int>& own    = lanes.own;
+    const std::vector<int>& other  = lanes.other;
+    const std::vector<int>& inlets = lanes.inlet;
     const size_t            heads  = config.nozzle_diameter.values.size();
     auto reaches = [&unreachable](int head, size_t filament) {
         return size_t(head) >= unreachable.size() || unreachable[head].count(int(filament)) == 0;
@@ -1919,15 +1920,10 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
     if (mode == FilamentMapMode::fmmManual && !has_multiple_nozzle) {
         auto manual_filament_map = print_config.filament_map.values;
         std::transform(manual_filament_map.begin(), manual_filament_map.end(), manual_filament_map.begin(), [](int v) { return v - 1; });
-        // Orca: with Multi-material per toolhead, a filament synced from a lane prints on the toolhead that lane
-        // feeds (filament_toolhead, from AFC), whatever toolhead the project's own map names.
-        if (has_multiple_extruder && !print->is_BBL_printer() && print_config.multi_extruder_multi_material.value) {
-            const std::vector<int>& lane_toolheads = print_config.filament_toolhead.values;
-            for (size_t i = 0; i < manual_filament_map.size() && i < lane_toolheads.size(); ++i)
-                if (lane_toolheads[i] >= 0 && size_t(lane_toolheads[i]) < extruder_nums)
-                    manual_filament_map[i] = lane_toolheads[i];
+        // Orca: an active "Toolhead for each lane" list wrote the toolhead each lane rests on into the map
+        // (apply_lane_toolhead_map); a lane behind a filament switch can move to its other toolhead.
+        if (has_multiple_extruder && !print->is_BBL_printer())
             route_switch_lanes(*print, layer_filaments, geometric_unprintables, manual_filament_map, layer_toolheads);
-        }
         auto result = LayeredNozzleGroupResult::create(manual_filament_map, nozzle_list, used_filaments);
         return result ? *result : LayeredNozzleGroupResult();
     }
@@ -1955,20 +1951,9 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
     std::vector<int> ret(filament_nums, master_extruder_id);
 
     // Non-BBL multi-extruder printers do not support filament grouping: filament id == extruder id.
-    // Orca: on a multi-toolhead printer fed by a filament switcher (Multi-material per toolhead), a
-    // filament synced from a lane that feeds a known toolhead (filament_toolhead, from AFC) prints on it.
     if (has_multiple_extruder && !print->is_BBL_printer()) {
-        const std::vector<int>& lane_toolheads = print_config.multi_extruder_multi_material.value ?
-                                                     print_config.filament_toolhead.values : std::vector<int>();
-        for (size_t i = 0; i < filament_nums; i++) {
-            const int toolhead = i < lane_toolheads.size() ? lane_toolheads[i] : -1;
-            if (toolhead >= 0 && size_t(toolhead) < extruder_nums)
-                ret[i] = toolhead;
-            else if (i < extruder_nums)
-                ret[i] = (int)i;
-        }
-        if (print_config.multi_extruder_multi_material.value)
-            route_switch_lanes(*print, layer_filaments, geometric_unprintables, ret, layer_toolheads);
+        for (size_t i = 0; i < filament_nums && i < extruder_nums; i++)
+            ret[i] = (int)i;
         auto result_opt = LayeredNozzleGroupResult::create(ret, nozzle_list, used_filaments);
         return result_opt ? *result_opt : LayeredNozzleGroupResult();
     }

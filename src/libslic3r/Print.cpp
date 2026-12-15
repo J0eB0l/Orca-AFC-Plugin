@@ -621,9 +621,6 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
             || opt_key == "tool_change_on_wipe_tower"
             || opt_key == "wait_for_temp_on_wipe_tower"
             || opt_key == "purge_in_prime_tower"
-            || opt_key == "filament_toolhead"
-            || opt_key == "filament_switch_inlet"
-            || opt_key == "filament_switch_toolhead"
             || opt_key == "filament_switch_save_time"
             || opt_key == "filament_switch_by_layer"
             || opt_key == "z_offset"
@@ -676,13 +673,13 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
         }
     }
 
-    // Orca: with Multi-material per toolhead, a filament's line widths follow the nozzle of the toolhead
-    // it prints on (nozzle_diameter_for_filament), so moving filaments between toolheads of different
-    // nozzle sizes has to regenerate the paths, not only the wipe tower.
-    if (std::any_of(opt_keys.begin(), opt_keys.end(), [](const t_config_option_key &key) { return key == "filament_toolhead" || key == "filament_map"; })) {
-        const auto *memm    = dynamic_cast<const ConfigOptionBool *>(new_config.option("multi_extruder_multi_material"));
+    // Orca: with a "Toolhead for each lane" list a filament's line widths follow the nozzle of the toolhead it
+    // prints on (nozzle_diameter_for_filament), so moving filaments between toolheads of different nozzle sizes
+    // has to regenerate the paths, not only the wipe tower.
+    if (std::any_of(opt_keys.begin(), opt_keys.end(), [](const t_config_option_key &key) { return key == "filament_map"; })) {
+        const auto *lanes   = dynamic_cast<const ConfigOptionString *>(new_config.option("lane_toolhead_map"));
         const auto *nozzles = dynamic_cast<const ConfigOptionFloats *>(new_config.option("nozzle_diameter"));
-        if (memm && memm->value && nozzles && !this->is_BBL_printer() &&
+        if (lanes && !lanes->value.empty() && nozzles && !this->is_BBL_printer() &&
             std::any_of(nozzles->values.begin(), nozzles->values.end(), [nozzles](double d) { return std::abs(d - nozzles->values.front()) > EPSILON; }))
             osteps.insert(osteps.end(), {posPerimeters, posEstimateCurledExtrusions, posInfill, posSupportMaterial, posSimplifyPath,
                                          posSimplifyInfill, posSimplifySupportPath});
@@ -2267,7 +2264,8 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         m_config.lane_toolhead_map.value.find_first_not_of(" \t\r\n") != std::string::npos) {
         StringObjectException err;
         // TRN %1% is the number of toolheads.
-        err.string  = Slic3r::format(L("\"Toolhead for each lane\" must be a list of toolhead numbers from 1 to %1%, separated by commas."), nozzles);
+        err.string  = Slic3r::format(L("\"Toolhead for each lane\" must be a list of toolhead numbers from 1 to %1%, separated by commas. "
+                                       "A lane behind a filament switch lists its two toolheads separated by |."), nozzles);
         err.opt_key = "lane_toolhead_map";
         return err;
     }
@@ -2310,7 +2308,8 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 }
                 ++used_filaments_per_toolhead[filament_toolheads[slot] - 1];
             }
-            if (this->has_wipe_tower() &&
+            // Orca: with Purge in prime tower on a Type 2 tower it flushes them (flushes_lane_changes_on_tower).
+            if (this->has_wipe_tower() && !this->flushes_lane_changes_on_tower() &&
                 std::any_of(used_filaments_per_toolhead.begin(), used_filaments_per_toolhead.end(), [](int count) { return count > 1; }))
                 warn(L("The prime tower does not use the flushing volumes when a toolhead changes filament. "
                        "It only primes, so the filament change itself has to purge the previous filament."),
@@ -5608,7 +5607,7 @@ bool Print::has_wipe_tower() const
 bool Print::flushes_lane_changes_on_tower() const
 {
     return this->has_wipe_tower() && this->wipe_tower_type() == WipeTowerType::Type2 && m_config.purge_in_prime_tower &&
-           !m_config.single_extruder_multi_material && m_config.multi_extruder_multi_material;
+           !m_config.single_extruder_multi_material && !switcher_lanes(m_config).empty();
 }
 
 
@@ -5643,7 +5642,7 @@ bool Print::enable_timelapse_print() const
 
 
 // Orca: which filament each toolhead holds on a multi-toolhead printer fed by a filament switcher,
-// from the toolhead of each filament slot (filament_toolhead, -1 = not known).
+// from the toolhead each filament slot's lane rests on (switcher_lanes(), -1 = not known).
 namespace {
 class ToolheadLoads
 {
@@ -5727,14 +5726,17 @@ AFCLayout::Times Print::lane_change_times(const PrintConfig &config)
 
 bool Print::routes_switch_lanes() const
 {
-    return m_config.nozzle_diameter.size() > 1 && m_config.multi_extruder_multi_material && !this->is_BBL_printer() &&
+    return m_config.nozzle_diameter.size() > 1 && !this->is_BBL_printer() && !switcher_lanes(m_config).empty() &&
            (m_config.print_sequence != PrintSequence::ByObject || m_objects.size() == 1);
 }
 
 std::vector<int> Print::lane_toolheads() const
 {
-    std::vector<int>        toolheads = m_config.filament_toolhead.values;
-    const std::vector<int> &other     = m_config.filament_switch_toolhead.values;
+    const SwitcherLanes     lanes     = switcher_lanes(m_config);
+    if (lanes.empty())
+        return {};
+    std::vector<int>        toolheads = lanes.own;
+    const std::vector<int> &other     = lanes.other;
     const std::vector<int> &sliced    = m_config.filament_map.values; // 1-based, as sliced for the filaments printed
     if (this->routes_switch_lanes())
         for (size_t i = 0; i < toolheads.size() && i < other.size() && i < sliced.size(); ++i)

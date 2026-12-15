@@ -1108,6 +1108,13 @@ std::vector<int> NetworkAgent::filament_slot_extruder_indices() const
     return {};
 }
 
+std::vector<std::vector<int>> NetworkAgent::filament_slot_extruder_choices() const
+{
+    if (m_printer_agent)
+        return m_printer_agent->filament_slot_extruder_choices();
+    return {};
+}
+
 std::string NetworkAgent::to_orca_filament_id(const std::string& printer_filament_id) const
 {
     if (m_printer_agent)

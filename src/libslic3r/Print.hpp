@@ -1198,7 +1198,7 @@ public:
 
     // Wipe tower support.
     bool                        has_wipe_tower() const;
-    // Orca: the Type 2 tower flushes a toolhead's lane changes, so its G-code depends on filament_toolhead.
+    // Orca: the Type 2 tower flushes a toolhead's lane changes, so its G-code depends on the toolhead of each lane (switcher_lanes()).
     bool                        flushes_lane_changes_on_tower() const;
     // Orca: the flush volume (mm3) of a lane change from filament `from` to `to` on a toolhead, from the
     // flushing volume matrix of its nozzle (the last one past the matrix) times that nozzle's flush
@@ -1211,12 +1211,13 @@ public:
     // one, and the prime of a lane loaded again into the nozzle that last printed it after its inlet took it out.
     static AFCLayout::Times     lane_change_volumes(const PrintConfig &config);
     // Orca: a filament whose lane is behind a filament switch prints on the other toolhead the switch reaches
-    // (filament_switch_toolhead) when that wastes less filament, or with filament_switch_save_time when the print
-    // is shorter for it. Not on a plate printed by object, whose
-    // filaments keep the toolheads of the project.
+    // (the second toolhead its "Toolhead for each lane" entry lists) when that wastes less filament, or with
+    // filament_switch_save_time when the print is shorter for it. Not on a plate printed by object, whose
+    // filaments keep the toolheads their lanes rest on.
     bool                        routes_switch_lanes() const;
-    // Orca: the toolhead each filament slot's lane feeds in this print, once it is sliced: filament_toolhead, or
-    // the other toolhead of the lane's filament switch where the filament was sliced onto that one.
+    // Orca: the toolhead each filament slot's lane feeds in this print, once it is sliced: the one it rests on, or
+    // the other toolhead of the lane's filament switch where the filament was sliced onto that one. Empty without
+    // an active "Toolhead for each lane" list.
     std::vector<int>            lane_toolheads() const;
     // Orca: has_wipe_tower() only says the prime tower is enabled for a plate that may change filaments.
     // This says the plate prints a tower whatever slicing finds; when false, whether it does depends on

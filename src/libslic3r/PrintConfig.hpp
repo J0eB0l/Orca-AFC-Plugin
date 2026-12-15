@@ -1831,9 +1831,6 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_volume_map))
     ((ConfigOptionInts,                filament_nozzle_map))
     ((ConfigOptionFloats,              spool_pressure_advance))
-    ((ConfigOptionInts,                filament_toolhead))
-    ((ConfigOptionInts,                filament_switch_inlet))
-    ((ConfigOptionInts,                filament_switch_toolhead))
     ((ConfigOptionBool,                filament_switch_save_time))
     ((ConfigOptionBool,                filament_switch_by_layer))
     ((ConfigOptionInts,                filament_map_2)) //used for multi nozzle, map filament to the index identified by extruder+nozzle_volume_type
@@ -1896,13 +1893,6 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionString,              machine_start_gcode))
     ((ConfigOptionStrings,             filament_start_gcode))
     ((ConfigOptionBool,                single_extruder_multi_material))
-    // Orca: when set, a multi-toolhead printer is also fed by a filament switcher (MMU),
-    // so it can carry more filaments than it has toolheads. Gates the hybrid SEMM/multi-tool workflow.
-    ((ConfigOptionBool,                multi_extruder_multi_material))
-    // Orca: total filaments the filament switcher (MMU) can feed across all toolheads. Caps the
-    // filament count for the hybrid workflow and is the count restored on restart. Only meaningful
-    // when multi_extruder_multi_material is on.
-    ((ConfigOptionInt,                 multi_extruder_multi_material_filament_count))
     ((ConfigOptionString,              lane_toolhead_map))
     ((ConfigOptionBool,                manual_filament_change))
     // IDEX/IQEX (independent X extruder) — parallel printing support for IDEX/IQEX printers
@@ -2915,16 +2905,47 @@ ConfigOptionInts effective_physical_extruder_map(const ConfigOptionInts* explici
 // lane_toolhead_map lists the toolhead (1-based) each lane of a filament switcher feeds, in tool number
 // order, on a multi-toolhead printer whose toolheads can be fed from more than one lane, e.g. "1,1,2,3,4".
 // Filament N prints from lane N, so the list also gives the toolhead of every filament.
-// Empty when the text is blank or an entry is not an integer in 1..toolhead_count.
+// A lane a filament switch can send to two toolheads lists both, outlet A's first: "1,2|3,2|3,4".
+// Every toolhead each lane can feed, its first the one it rests on. Empty when the text is blank, an
+// entry is not an integer in 1..toolhead_count, or a lane lists more than two or one twice.
+std::vector<std::vector<int>> parse_lane_toolhead_choices(const std::string &text, int toolhead_count);
+// The first toolhead of each lane of parse_lane_toolhead_choices(): where it rests.
 std::vector<int> parse_lane_toolhead_map(const std::string &text, int toolhead_count);
-// The lane_toolhead_map text for the 0-based extruder each lane feeds, as a printer reports it.
-// Empty when the list is empty or an entry is outside 0..toolhead_count-1.
+// The lane_toolhead_map text for the 0-based extruders each lane can feed, as a printer reports them.
+// Empty when the list is empty, a lane has none or more than two, or one is outside 0..toolhead_count-1.
+std::string lane_toolhead_map_from_extruder_choices(const std::vector<std::vector<int>> &extruder_indices_of_slot, int toolhead_count);
+// The same for one extruder per lane.
 std::string lane_toolhead_map_from_extruder_indices(const std::vector<int> &extruder_index_of_slot, int toolhead_count);
+// The list text with each lane that extruder_index_of_slot names (0-based, -1 for none) on that toolhead alone, so
+// a filament switch does not move it. The text as given when it does not parse.
+std::string pin_lane_toolheads(const std::string &text, const std::vector<int> &extruder_index_of_slot, int toolhead_count);
 // Of the filaments filament_indices, the ones each 1-based toolhead of the parsed list feeds, for the
 // toolheads that feed more than one. Only such filaments are ever flushed into each other.
 std::map<int, std::vector<size_t>> filaments_sharing_a_toolhead(const std::vector<int> &toolheads, const std::vector<size_t> &filament_indices);
+// The same for every toolhead each lane can reach (parse_lane_toolhead_choices()): a lane behind a filament switch
+// counts on both of its toolheads, as it can print on either.
+std::map<int, std::vector<size_t>> filaments_reaching_a_toolhead(const std::vector<std::vector<int>> &toolheads, const std::vector<size_t> &filament_indices);
 // The parsed list when it applies: more than one nozzle and not single extruder multi material.
 std::vector<int> active_lane_toolhead_map(const ConfigBase &config);
+// Every toolhead each lane can feed (parse_lane_toolhead_choices()) when the list applies.
+std::vector<std::vector<int>> active_lane_toolhead_choices(const ConfigBase &config);
+
+// Orca: the lanes of a multi-toolhead printer fed by a filament switcher, per filament slot, 0-based, -1 for
+// none or not known: the toolhead it rests on, the other toolhead a filament switch can send it to, and its
+// switch inlet (switch * 2 + inlet), whose lanes share it one at a time.
+struct SwitcherLanes
+{
+    std::vector<int> own;
+    std::vector<int> other;
+    std::vector<int> inlet;
+
+    bool empty() const { return own.empty(); }
+};
+// From the active "Toolhead for each lane" list; empty when it is not active. A lane listing two toolheads is
+// behind a switch, the first its own; the lanes of two toolheads that rest on different ones use the two inlets
+// of one switch.
+SwitcherLanes switcher_lanes(const ConfigBase &config);
+
 // Writes an active list into filament_map (slots past the list keep their value) and selects the
 // manual filament map mode, so the engine uses it as given. Returns whether a list was applied.
 bool apply_lane_toolhead_map(DynamicPrintConfig &config);

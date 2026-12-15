@@ -531,6 +531,21 @@ public:
     virtual std::vector<int> filament_slot_extruder_indices() const { return {}; }
 
     /**
+     * Orca: every 0-based printer extruder each filament slot can feed, the one it rests on first. A slot
+     * behind a filament switch has two, one per outlet.
+     *
+     * @return One entry per filament slot, an empty one for a slot the printer did not report; empty when
+     *         the printer does not report it. The default gives filament_slot_extruder_indices(), one each.
+     */
+    virtual std::vector<std::vector<int>> filament_slot_extruder_choices() const
+    {
+        std::vector<std::vector<int>> choices;
+        for (const int extruder_index : filament_slot_extruder_indices())
+            choices.push_back(extruder_index >= 0 ? std::vector<int>{ extruder_index } : std::vector<int>{});
+        return choices;
+    }
+
+    /**
      * Translate one filament id across the printer boundary.
      *
      * Orca content-addresses every system filament; a printer, its AMS and its vendor cloud

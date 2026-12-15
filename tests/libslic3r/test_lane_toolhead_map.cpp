@@ -54,6 +54,37 @@ TEST_CASE("parse_lane_toolhead_map rejects text that is not a list of the printe
     CHECK(parse_lane_toolhead_map(text, 4).empty());
 }
 
+TEST_CASE("A lane behind a filament switch lists both of its toolheads", "[lane_toolhead_map]")
+{
+    using Choices = std::vector<std::vector<int>>;
+    CHECK(parse_lane_toolhead_choices("1,2|3, 3 | 2 ,4", 4) == Choices{ { 1 }, { 2, 3 }, { 3, 2 }, { 4 } });
+    // The first toolhead of each lane is where it rests.
+    CHECK(parse_lane_toolhead_map("1,2|3,3|2,4", 4) == std::vector<int>({ 1, 2, 3, 4 }));
+    CHECK(parse_lane_toolhead_choices("1,1,2,3,4", 4) == Choices{ { 1 }, { 1 }, { 2 }, { 3 }, { 4 } });
+}
+
+TEST_CASE("A filament switch lane entry is rejected when it is not two different toolheads", "[lane_toolhead_map]")
+{
+    const std::string text = GENERATE(as<std::string>(),
+        "1,2|2",     // the same toolhead twice
+        "1,2|3|4",   // more than a switch's two outlets
+        "1,2|",      // empty choice
+        "1,|3",      // empty choice
+        "1,2|5");    // past the toolhead count
+    CAPTURE(text);
+    CHECK(parse_lane_toolhead_choices(text, 4).empty());
+    CHECK(parse_lane_toolhead_map(text, 4).empty());
+}
+
+TEST_CASE("lane_toolhead_map_from_extruder_choices writes both toolheads of a filament switch lane", "[lane_toolhead_map]")
+{
+    CHECK(lane_toolhead_map_from_extruder_choices({ { 0 }, { 1, 2 }, { 2, 1 }, { 3 } }, 4) == "1,2|3,3|2,4");
+    CHECK(lane_toolhead_map_from_extruder_choices({ { 0 }, {} }, 4).empty());
+    CHECK(lane_toolhead_map_from_extruder_choices({ { 0 }, { 1, 1 } }, 4).empty());
+    CHECK(lane_toolhead_map_from_extruder_choices({ { 0 }, { 1, 4 } }, 4).empty());
+    CHECK(lane_toolhead_map_from_extruder_choices({ { 0 }, { 0, 1, 2 } }, 4).empty());
+}
+
 TEST_CASE("active_lane_toolhead_map applies to multi-toolhead printers only", "[lane_toolhead_map]")
 {
     CHECK(active_lane_toolhead_map(printer_config(4, "1,1,2,3,4")) == std::vector<int>({ 1, 1, 2, 3, 4 }));
@@ -126,4 +157,46 @@ TEST_CASE("filaments_sharing_a_toolhead lists the filaments of each toolhead tha
         CHECK(filaments_sharing_a_toolhead({}, { 0, 1 }).empty());
         CHECK(filaments_sharing_a_toolhead({ 1 }, { 0, 1, 2 }).empty());
     }
+}
+
+TEST_CASE("switcher_lanes reads each lane's own toolhead, its other one and its switch inlet from the list", "[lane_toolhead_map]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "nozzle_diameter", "0.4,0.4,0.4,0.4" }, { "single_extruder_multi_material", "0" } });
+
+    SECTION("lanes of one switch rest on either outlet, each inlet across from its own") {
+        config.set_deserialize_strict({ { "lane_toolhead_map", "1,2|3,3|2,2|3,4" } });
+        const SwitcherLanes lanes = switcher_lanes(config);
+        CHECK(lanes.own == std::vector<int>{ 0, 1, 2, 1, 3 });
+        CHECK(lanes.other == std::vector<int>{ -1, 2, 1, 2, -1 });
+        CHECK(lanes.inlet == std::vector<int>{ -1, 0, 1, 0, -1 });
+    }
+    SECTION("a second switch takes the next two inlets") {
+        config.set_deserialize_strict({ { "lane_toolhead_map", "1|2,3|4,4|3" } });
+        CHECK(switcher_lanes(config).inlet == std::vector<int>{ 0, 2, 3 });
+    }
+    SECTION("nothing without an active list") {
+        config.set_deserialize_strict({ { "lane_toolhead_map", "" } });
+        CHECK(switcher_lanes(config).empty());
+        config.set_deserialize_strict({ { "lane_toolhead_map", "1,2|3" }, { "single_extruder_multi_material", "1" } });
+        CHECK(switcher_lanes(config).empty());
+    }
+}
+
+TEST_CASE("pin_lane_toolheads puts the lanes named on that toolhead alone", "[lane_toolhead_map]")
+{
+    // 0-based toolheads, -1 keeps the lane's entry.
+    CHECK(pin_lane_toolheads("1,2|3,3|2", { -1, 2, -1 }, 3) == "1,3,3|2");
+    CHECK(pin_lane_toolheads("1,2|3", { 1, 1 }, 3) == "2,2");
+    // Lanes past the list keep nothing to pin, and a list that does not parse stays as it is.
+    CHECK(pin_lane_toolheads("1,2", { -1, -1, 0 }, 3) == "1,2");
+    CHECK(pin_lane_toolheads("1,x", { 0 }, 3) == "1,x");
+}
+
+TEST_CASE("filaments_reaching_a_toolhead counts a filament switch lane on both of its toolheads", "[lane_toolhead_map]")
+{
+    using FilamentsOfToolhead = std::map<int, std::vector<size_t>>;
+    CHECK(filaments_reaching_a_toolhead({ { 1 }, { 2, 3 }, { 3, 2 }, { 4 } }, { 0, 1, 2, 3 }) ==
+          FilamentsOfToolhead{ { 2, { 1, 2 } }, { 3, { 1, 2 } } });
+    CHECK(filaments_reaching_a_toolhead({ { 1 }, { 1, 2 }, { 2 } }, { 0, 1, 2 }) == FilamentsOfToolhead{ { 1, { 0, 1 } }, { 2, { 1, 2 } } });
 }

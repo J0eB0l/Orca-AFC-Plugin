@@ -310,6 +310,11 @@ std::optional<LaneLayoutAdvice> lane_layout_advice(const Print &print)
     const std::vector<int> lane_toolheads = active_lane_toolhead_map(config);
     if (lane_toolheads.empty() || config.print_sequence.value == PrintSequence::ByObject)
         return std::nullopt;
+    // Orca: a filament switch already sends its lanes to the toolhead that wastes the least (route_switch_lanes in
+    // ToolOrdering), so moving spools has nothing to add to a print that uses one.
+    const std::vector<int> other = switcher_lanes(config).other;
+    if (std::any_of(other.begin(), other.end(), [](int toolhead) { return toolhead >= 0; }))
+        return std::nullopt;
 
     const ToolOrdering &tool_ordering = print.get_tool_ordering();
     return best_lane_layout([&tool_ordering](const std::vector<int> &toolhead_of_filament) {

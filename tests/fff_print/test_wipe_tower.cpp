@@ -1186,19 +1186,31 @@ TEST_CASE("A prime tower is rejected when the extruders share no printable area"
     }
 }
 
+// Makes `config` a printer with two toolheads of 0.4 mm nozzles whose filaments feed the toolheads of the
+// "Toolhead for each lane" list `lanes` ("" for none). Call it after the keys sized per nozzle are set.
+static void on_two_toolheads(DynamicPrintConfig &config, const char *lanes)
+{
+    config.set_num_extruders(2);
+    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
+                                    { "nozzle_diameter", "0.4,0.4" },
+                                    { "printer_extruder_id", "1,2" },
+                                    { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
+                                    { "extruder_printable_height", "0,0" },
+                                    { "lane_toolhead_map", lanes } });
+    size_flush_to_nozzles(config);
+}
+
 // Filament the tower purges for wipe_tower_toolchange_config's two filaments, which swap every
-// layer, on a printer with Multi-material per toolhead whose filaments feed `toolheads` (-1 = not
-// known). The flush between them is 280 mm3 (multifilament_config), the prime 15 mm3.
-static double tower_purge(const char *toolheads, bool purge_in_prime_tower, const char *printer_model = "")
+// layer, on two toolheads whose filaments feed the toolheads of `lanes` ("" = filament n on toolhead
+// n). The flush between them is 280 mm3 (multifilament_config), the prime 15 mm3.
+static double tower_purge(const char *lanes, bool purge_in_prime_tower, const char *printer_model = "")
 {
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
     config.set_deserialize_strict({ { "printer_model", printer_model },
-                                    { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
                                     { "purge_in_prime_tower", purge_in_prime_tower ? "1" : "0" },
                                     { "prime_volume", "15" },
-                                    { "flush_multiplier", "1" },
-                                    { "filament_toolhead", toolheads } });
+                                    { "flush_multiplier", "1" } });
+    on_two_toolheads(config, lanes);
     Print print;
     Model model;
     init_print({ cube(10) }, print, model, config);
@@ -1214,29 +1226,27 @@ static double tower_purge(const char *toolheads, bool purge_in_prime_tower, cons
 
 TEST_CASE("Purge in prime tower flushes a lane change on a toolhead and only primes a tool switch", "[WipeTower]")
 {
-    const double unknown = tower_purge("-1,-1", true);
-    // Both filaments feed toolhead 0, so every change swaps its lane and flushes 280 mm3, not 15.
-    CHECK(tower_purge("0,0", true) > 2. * unknown);
+    const double unknown = tower_purge("", true);
+    // Both filaments feed toolhead 1, so every change swaps its lane and flushes 280 mm3, not 15.
+    CHECK(tower_purge("1,1", true) > 2. * unknown);
     // Each toolhead keeps its filament loaded, so a change only primes.
-    CHECK_THAT(tower_purge("0,1", true), Catch::Matchers::WithinRel(unknown, 1e-3));
+    CHECK_THAT(tower_purge("1,2", true), Catch::Matchers::WithinRel(unknown, 1e-3));
     // Unchecked, a lane change only primes, as with SEMM off before.
-    CHECK_THAT(tower_purge("0,0", false), Catch::Matchers::WithinRel(unknown, 1e-3));
+    CHECK_THAT(tower_purge("1,1", false), Catch::Matchers::WithinRel(unknown, 1e-3));
 }
 
 // The longest unretract in the G-code of tower_purge's print with both
-// filaments on toolhead 0 and a 5 mm toolchange retraction.
+// filaments on toolhead 1 and a 5 mm toolchange retraction.
 static double longest_unretract_after_lane_change(bool afc_enabled)
 {
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
-    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
-                                    { "purge_in_prime_tower", "1" },
-                                    { "filament_toolhead", "0,0" },
+    config.set_deserialize_strict({ { "purge_in_prime_tower", "1" },
                                     { "use_relative_e_distances", "1" },
                                     { "retraction_length", "0.5,0.5" },
                                     { "retract_length_toolchange", "5,5" },
                                     { "gcode_comments", "1" },
                                     { "afc_enabled", afc_enabled ? "1" : "0" } });
+    on_two_toolheads(config, "1,1");
     const std::string gcode = slice_with_prime_tower(config);
     double      longest = 0.;
     GCodeReader parser;
@@ -1247,22 +1257,14 @@ static double longest_unretract_after_lane_change(bool afc_enabled)
     return longest;
 }
 
-TEST_CASE("A filament's lane toolhead overrides the project's manual filament map", "[WipeTower]")
+TEST_CASE("The lane toolhead list overrides the project's manual filament map", "[WipeTower]")
 {
-    // A project grouped both filaments on toolhead 1 by hand, but AFC reports their lanes on toolheads 1 and 2: the
-    // filaments print where their lanes feed, so each change is a tool switch.
+    // A project grouped both filaments on toolhead 1 by hand, but the printer lists their lanes on toolheads 1 and 2:
+    // the filaments print where their lanes feed, so each change is a tool switch.
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
-    config.set_num_extruders(2);
-    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
-                                    { "nozzle_diameter", "0.4,0.4" },
-                                    { "printer_extruder_id", "1,2" },
-                                    { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
-                                    { "extruder_printable_height", "0,0" },
-                                    { "filament_map_mode", "Manual" },
-                                    { "filament_map", "1,1" },
-                                    { "filament_toolhead", "0,1" } });
-    size_flush_to_nozzles(config);
+    config.set_deserialize_strict({ { "filament_map_mode", "Manual" },
+                                    { "filament_map", "1,1" } });
+    on_two_toolheads(config, "1,2");
     Print print;
     Model model;
     init_print({ cube(10) }, print, model, config);
@@ -1271,35 +1273,26 @@ TEST_CASE("A filament's lane toolhead overrides the project's manual filament ma
     CHECK(print.get_filament_maps() == std::vector<int>{ 1, 2 });
 }
 
-// Slices wipe_tower_toolchange_config's two filaments, both in every layer, for two nozzles with Multi-material
-// per toolhead and Purge in prime tower. Both lanes feed toolhead 0 through one inlet of a filament switch, which can
-// send each to toolhead `other` too (0-based, one per filament, -1 = it cannot). A flush between the two is 280 mm3
+// Slices wipe_tower_toolchange_config's two filaments, both in every layer, for two nozzles with the lane toolhead
+// list `lanes` and Purge in prime tower. "1|2,1|2": both lanes feed toolhead 1 through one inlet of a filament switch,
+// which can send each to toolhead 2 too; "1,1": the switch cannot. A flush between the two is 280 mm3
 // (multifilament_config), so 28 s at the 10 mm3/s set here, and a tool change takes `tool_change` seconds. `heights`
 // is how high each toolhead prints, 0 = as high as the printer. `save_time` "1" picks each lane's toolhead for the
 // shorter print, "0" for the least filament wasted, where a tool change and a lane loaded back each prime 15 mm3.
-static void slice_behind_filament_switch(Print &print, const char *other, double tool_change, const char *map_mode = "Auto For Flush",
+static void slice_behind_filament_switch(Print &print, const char *lanes, double tool_change, const char *map_mode = "Auto For Flush",
                                          const char *heights = "0,0", const char *save_time = "1")
 {
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
-    config.set_num_extruders(2);
-    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
-                                    { "purge_in_prime_tower", "1" },
+    config.set_deserialize_strict({ { "purge_in_prime_tower", "1" },
                                     { "prime_volume", "15" },
                                     { "flush_multiplier", "1" },
-                                    { "nozzle_diameter", "0.4,0.4" },
-                                    { "printer_extruder_id", "1,2" },
-                                    { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
-                                    { "extruder_printable_height", heights },
                                     { "filament_map_mode", map_mode },
                                     { "filament_map", "1,1" },
                                     { "filament_max_volumetric_speed", "10,10" },
                                     { "machine_tool_change_time", tool_change },
-                                    { "filament_toolhead", "0,0" },
-                                    { "filament_switch_inlet", "0,0" },
-                                    { "filament_switch_toolhead", other },
                                     { "filament_switch_save_time", save_time } });
-    size_flush_to_nozzles(config);
+    on_two_toolheads(config, lanes);
+    config.set_deserialize_strict({ { "extruder_printable_height", heights } });
     Model model;
     init_print({ cube(10) }, print, model, config);
     print.apply(model, config);
@@ -1320,7 +1313,7 @@ TEST_CASE("A filament behind a filament switch prints on its other toolhead when
 {
     const char *map_mode = GENERATE("Auto For Flush", "Manual");
     Print       print;
-    slice_behind_filament_switch(print, "1,1", 10., map_mode);
+    slice_behind_filament_switch(print, "1|2,1|2", 10., map_mode);
     // A 28 s flush at every change on one nozzle, or a 10 s tool change between two: a nozzle each.
     const std::vector<int> sliced = print.get_filament_maps();
     REQUIRE(sliced.size() == 2);
@@ -1333,13 +1326,13 @@ TEST_CASE("A filament behind a filament switch keeps its toolhead when the print
 {
     Print print;
     SECTION("a tool change takes longer than the flush") {
-        slice_behind_filament_switch(print, "1,1", 40.);
+        slice_behind_filament_switch(print, "1|2,1|2", 40.);
     }
     SECTION("the switch cannot send its lane there") {
-        slice_behind_filament_switch(print, "-1,-1", 10.);
+        slice_behind_filament_switch(print, "1,1", 10.);
     }
     SECTION("the other toolhead does not print as high as the part") {
-        slice_behind_filament_switch(print, "1,1", 10., "Auto For Flush", "0,5");
+        slice_behind_filament_switch(print, "1|2,1|2", 10., "Auto For Flush", "0,5");
     }
     CHECK(print.get_filament_maps() == std::vector<int>{ 1, 1 });
     CHECK(print.lane_toolheads() == std::vector<int>{ 0, 0 });
@@ -1350,7 +1343,7 @@ TEST_CASE("A filament behind a filament switch prints on its other toolhead when
     // A 40 s tool change makes the print longer on two nozzles, but there each change primes 15 mm3 where one
     // nozzle flushes 280 mm3.
     Print print;
-    slice_behind_filament_switch(print, "1,1", 40., "Auto For Flush", "0,0", "0");
+    slice_behind_filament_switch(print, "1|2,1|2", 40., "Auto For Flush", "0,0", "0");
     const std::vector<int> sliced = print.get_filament_maps();
     REQUIRE(sliced.size() == 2);
     CHECK(sliced[0] != sliced[1]);
@@ -1360,15 +1353,15 @@ TEST_CASE("The prime tower only primes between two filaments a filament switch g
 {
     // On one nozzle every change flushes 280 mm3; a nozzle each, the lane that comes back is primed with 15 mm3.
     Print one_nozzle, nozzle_each;
-    slice_behind_filament_switch(one_nozzle, "-1,-1", 10.);
-    slice_behind_filament_switch(nozzle_each, "1,1", 10.);
+    slice_behind_filament_switch(one_nozzle, "1,1", 10.);
+    slice_behind_filament_switch(nozzle_each, "1|2,1|2", 10.);
     CHECK(tower_filament(one_nozzle) > 2. * tower_filament(nozzle_each));
 }
 
 TEST_CASE("The print file names the toolhead a filament switch lane was sliced on", "[WipeTower]")
 {
     Print print;
-    slice_behind_filament_switch(print, "1,1", 10., "Manual");
+    slice_behind_filament_switch(print, "1|2,1|2", 10., "Manual");
     const std::vector<int> lanes = print.lane_toolheads();
     REQUIRE(lanes.size() == 2);
     const std::string gcode = Slic3r::Test::gcode(print);
@@ -1387,17 +1380,15 @@ TEST_CASE("An AFC lane change does not unretract the toolchange retraction", "[W
 
 TEST_CASE("An AFC change notes the retraction it left and the unretraction it plans before its T line", "[WipeTower]")
 {
-    // Both filaments feed toolhead 0 with a 5 mm toolchange retraction: each change retracts the outgoing
+    // Both filaments feed toolhead 1 with a 5 mm toolchange retraction: each change retracts the outgoing
     // filament 5 mm and does not unretract the incoming one, and a comment line before the T line says so.
     DynamicPrintConfig config = wipe_tower_toolchange_config("klipper");
-    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
-                                    { "purge_in_prime_tower", "1" },
-                                    { "filament_toolhead", "0,0" },
+    config.set_deserialize_strict({ { "purge_in_prime_tower", "1" },
                                     { "use_relative_e_distances", "1" },
                                     { "retraction_length", "0.5,0.5" },
                                     { "retract_length_toolchange", "5,5" },
                                     { "afc_enabled", "1" } });
+    on_two_toolheads(config, "1,1");
     const std::string gcode = slice_with_prime_tower(config);
     CHECK_THAT(gcode, Catch::Matchers::ContainsSubstring("\n; AFC retraction: RETRACT=5.000 UNRETRACT=0.000\nT"));
     // Every note is followed by its T line, and the T lines stay what any slicer writes.
@@ -1425,9 +1416,9 @@ TEST_CASE("An AFC change notes the retraction it left and the unretraction it pl
     CHECK_THAT(slice_with_prime_tower(config), !Catch::Matchers::ContainsSubstring("RETRACT="));
 }
 
-// Slices a 10 mm cube with three filaments on two toolheads, with Multi-material per toolhead and Purge in prime tower.
-// Filament 3 prints the walls of every layer from a lane behind a filament switch, which feeds toolhead 0 and can
-// send it to toolhead 1. Filament 1, on toolhead 0, prints the rest of the lower half, and filament 2, on toolhead 1,
+// Slices a 10 mm cube with three filaments on two toolheads, with the lane toolhead list "1,2,1|2" and Purge in prime
+// tower. Filament 3 prints the walls of every layer from a lane behind a filament switch, which feeds toolhead 1 and can
+// send it to toolhead 2. Filament 1, on toolhead 1, prints the rest of the lower half, and filament 2, on toolhead 2,
 // the rest of the upper half, so on either toolhead the lane shares a nozzle for half the print, a change between
 // two filaments flushing 280 mm3. `by_layer` is filament_switch_by_layer.
 static std::string slice_moving_lane(Print &print, const char *by_layer)
@@ -1443,25 +1434,15 @@ static std::string slice_moving_lane(Print &print, const char *by_layer)
                                                           { "wipe_tower_y", 50 },
                                                           { "layer_height", 0.3 },
                                                           { "gcode_flavor", "klipper" } });
-    config.set_num_extruders(2);
-    config.set_deserialize_strict({ { "single_extruder_multi_material", "0" },
-                                    { "multi_extruder_multi_material", "1" },
-                                    { "purge_in_prime_tower", "1" },
+    config.set_deserialize_strict({ { "purge_in_prime_tower", "1" },
                                     { "prime_volume", "15" },
                                     { "flush_multiplier", "1" },
-                                    { "nozzle_diameter", "0.4,0.4" },
-                                    { "printer_extruder_id", "1,2" },
-                                    { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
-                                    { "extruder_printable_height", "0,0" },
                                     { "filament_map_mode", "Auto For Flush" },
                                     { "filament_map", "1,1,1" },
                                     { "filament_max_volumetric_speed", "10,10,10" },
-                                    { "filament_toolhead", "0,1,0" },
-                                    { "filament_switch_inlet", "-1,-1,0" },
-                                    { "filament_switch_toolhead", "-1,-1,1" },
                                     { "filament_switch_save_time", "0" },
                                     { "filament_switch_by_layer", by_layer } });
-    size_flush_to_nozzles(config);
+    on_two_toolheads(config, "1,2,1|2");
     Model model;
     ModelObject *object = model.add_object();
     object->add_volume(cube(10));
@@ -1536,12 +1517,12 @@ TEST_CASE("A Snapmaker U1 flushes a fifth of the lane change volume on the prime
 {
     // A U1 forms tips instead of cutting, so a lane change flushes 56 mm3 of the 280 mm3, still more than
     // the 15 mm3 prime.
-    const double unknown = tower_purge("-1,-1", true, "Snapmaker U1");
-    const double u1      = tower_purge("0,0", true, "Snapmaker U1");
+    const double unknown = tower_purge("", true, "Snapmaker U1");
+    const double u1      = tower_purge("1,1", true, "Snapmaker U1");
     CHECK(u1 > unknown);
-    CHECK(u1 < tower_purge("0,0", true));
+    CHECK(u1 < tower_purge("1,1", true));
     // A tool switch on a U1 still only primes.
-    CHECK_THAT(tower_purge("0,1", true, "Snapmaker U1"), Catch::Matchers::WithinRel(unknown, 1e-3));
+    CHECK_THAT(tower_purge("1,2", true, "Snapmaker U1"), Catch::Matchers::WithinRel(unknown, 1e-3));
 }
 TEST_CASE("Only a cone wall gives the tower a stabilization cone", "[WipeTower]")
 {

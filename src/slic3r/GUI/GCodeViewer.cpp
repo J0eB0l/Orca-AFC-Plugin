@@ -1869,7 +1869,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         }
     }
     // Orca: an AFC printer with several toolheads shows which toolhead each used filament prints on: its
-    // filament_map with Multi-material per toolhead, else the toolhead of its own number.
+    // filament_map with a "Toolhead for each lane" list, else the toolhead of its own number.
     m_toolhead_filaments.clear();
     m_toolhead_nozzles.clear();
     m_toolhead_lanes = false;
@@ -1883,7 +1883,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     if (!print.is_BBL_printer() && afc && afc->value && print.config().nozzle_diameter.values.size() > 1) {
         m_toolhead_nozzles = print.config().nozzle_diameter.values;
         m_toolhead_filaments.resize(m_toolhead_nozzles.size());
-        const bool per_toolhead = print.config().multi_extruder_multi_material.value;
+        const bool per_toolhead = !active_lane_toolhead_map(print.config()).empty();
         m_toolhead_lanes        = per_toolhead;
         for (auto extruder_id : m_viewer.get_used_extruders_ids()) {
             const int head = !per_toolhead ? int(extruder_id) : extruder_id < filament_maps.size() ? filament_maps[extruder_id] - 1 : -1;
@@ -1892,10 +1892,11 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         }
         if (print.routes_switch_lanes()) {
             // A lane goes to the other toolhead only when the nozzle there is of the same size (ToolOrdering).
-            const std::vector<int>& own    = print.config().filament_toolhead.values;
-            const std::vector<int>& other  = print.config().filament_switch_toolhead.values;
+            const SwitcherLanes     lanes  = switcher_lanes(print.config());
+            const std::vector<int>& own    = lanes.own;
+            const std::vector<int>& other  = lanes.other;
             const std::vector<int>  sliced = print.lane_toolheads();
-            const std::vector<int>& inlets = print.config().filament_switch_inlet.values;
+            const std::vector<int>& inlets = lanes.inlet;
             std::map<int, int>      inlet_head; // the toolhead the first used filament of each inlet prints on
             auto nozzle = [this](int head) { return size_t(head) < m_toolhead_nozzles.size() ? m_toolhead_nozzles[head] : 0.; };
             for (auto extruder_id : m_viewer.get_used_extruders_ids()) {

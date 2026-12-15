@@ -6029,39 +6029,8 @@ void Sidebar::on_filaments_delete(size_t filament_id)
     update_dynamic_filament_list();
 }
 
-size_t Sidebar::get_mmu_filament_cap() const
-{
-    const auto& cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
-    if (!(cfg.has("multi_extruder_multi_material") && cfg.opt_bool("multi_extruder_multi_material")))
-        return MAXIMUM_EXTRUDER_NUMBER; // not in hybrid mode: no extra cap beyond the global maximum
-    const size_t extruders_count = cfg.option<ConfigOptionFloats>("nozzle_diameter")->size();
-    const int    declared        = cfg.has("multi_extruder_multi_material_filament_count")
-                                       ? cfg.opt_int("multi_extruder_multi_material_filament_count") : 1;
-    // Never below the number of toolheads, never above the global maximum.
-    return std::min<size_t>(MAXIMUM_EXTRUDER_NUMBER, std::max<size_t>(extruders_count, std::max(1, declared)));
-}
-
-void Sidebar::set_filament_count(size_t n)
-{
-    n = std::clamp<size_t>(n, 1, MAXIMUM_EXTRUDER_NUMBER);
-    // Reuse the tested add/delete paths to converge on the requested count. Guard against a call that
-    // doesn't change the size (e.g. add/delete refused) so we never spin forever.
-    size_t prev = size_t(-1);
-    while (p->combos_filament.size() < n && p->combos_filament.size() != prev) {
-        prev = p->combos_filament.size();
-        add_custom_filament(Plater::get_next_color_for_filament());
-    }
-    prev = size_t(-1);
-    while (p->combos_filament.size() > n && p->combos_filament.size() != prev) {
-        prev = p->combos_filament.size();
-        delete_filament(p->combos_filament.size() - 1, -1);
-    }
-}
-
 void Sidebar::add_filament() {
     if (p->combos_filament.size() >= MAXIMUM_EXTRUDER_NUMBER) return;
-    // Orca: in hybrid MMU mode, don't let the filament list exceed the declared MMU filament count.
-    if (p->combos_filament.size() >= get_mmu_filament_cap()) return;
     wxColour    new_col        = Plater::get_next_color_for_filament();
     add_custom_filament(new_col);
 
@@ -6411,13 +6380,11 @@ std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(MachineObject
         for (int i = 0; i < tray.cols.size(); ++i) {
             tray_config.opt<ConfigOptionStrings>("filament_multi_colour")->values.push_back(into_u8(wxColour("#" + tray.cols[i]).GetAsString(wxC2S_HTML_SYNTAX)));
         }
-        // Orca: the preset a printer agent names for the tray, the pressure advance of its spool and the toolhead it feeds.
+        // Orca: the preset a printer agent names for the tray and the pressure advance of its spool.
         if (!tray.filament_preset.empty())
             tray_config.set_key_value("filament_preset", new ConfigOptionStrings{tray.filament_preset});
         if (tray.spool && tray.spool->pressure_advance >= 0)
             tray_config.set_key_value("spool_pressure_advance", new ConfigOptionFloats{tray.spool->pressure_advance});
-        if (tray.toolhead >= 0)
-            tray_config.set_key_value("filament_toolhead", new ConfigOptionInts{tray.toolhead});
         return tray_config;
     };
 
@@ -6451,12 +6418,6 @@ std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(MachineObject
             const int index = tray.second->tool >= 0 ? tray.second->tool : ams_id * 4 + slot_id;
             DynamicPrintConfig tray_config = build_tray_config(*tray.second, get_ams_name(ams_id, slot_id), std::to_string(ams_id),
                                                                std::to_string(slot_id));
-            // Orca: behind a filament switch, its inlet and the other toolhead the switch can send its lane to.
-            if (const MachineObject::AgentLane *lane = obj->agent_lane_at(ams_id, slot_id); lane != nullptr && lane->inlet() >= 0) {
-                tray_config.set_key_value("filament_switch_inlet", new ConfigOptionInts{lane->inlet()});
-                if (lane->other_toolhead() >= 0)
-                    tray_config.set_key_value("filament_switch_toolhead", new ConfigOptionInts{lane->other_toolhead()});
-            }
             filament_ams_list.emplace(extruder + index, std::move(tray_config));
         }
     }
@@ -6779,38 +6740,33 @@ void Sidebar::update_lane_toolhead_map_from_printer()
         return;
     const int toolhead_count = int(nozzle_diameter->size());
 
-    const std::vector<int> extruder_of_slot = agent->filament_slot_extruder_indices();
-    const std::string      reported = lane_toolhead_map_from_extruder_indices(extruder_of_slot, toolhead_count);
+    // Orca: a slot behind a filament switch reports both of its toolheads.
+    const std::vector<std::vector<int>> extruders_of_slot = agent->filament_slot_extruder_choices();
+    const std::string                   reported = lane_toolhead_map_from_extruder_choices(extruders_of_slot, toolhead_count);
     if (reported.empty())
         return;
 
     const std::string current = boost::algorithm::trim_copy(printer_config.opt_string("lane_toolhead_map"));
-    if (parse_lane_toolhead_map(current, toolhead_count) == parse_lane_toolhead_map(reported, toolhead_count))
+    if (parse_lane_toolhead_choices(current, toolhead_count) == parse_lane_toolhead_choices(reported, toolhead_count))
         return;
 
-    // A printer with one slot per toolhead needs no list.
-    const bool toolhead_shared = std::set<int>(extruder_of_slot.begin(), extruder_of_slot.end()).size() < extruder_of_slot.size();
+    // A printer with one slot per toolhead needs no list, unless a filament switch can move a slot.
+    std::set<int> fixed_extruders;
+    bool          toolhead_shared = false;
+    for (const std::vector<int> &extruders : extruders_of_slot)
+        toolhead_shared = toolhead_shared || extruders.size() > 1 || !fixed_extruders.insert(extruders.front()).second;
     const std::string wanted = toolhead_shared ? reported : std::string();
     if (current.empty() && wanted.empty())
         return;
 
-    if (!current.empty()) {
-        const wxString printer_list = wanted.empty() ? _L("no shared toolhead") : from_u8(wanted);
-        MessageDialog  dlg(this,
-            format_wxstr(_L("The printer reports a different toolhead for some lanes.\nPrinter: %1%\nPrinter settings: %2%\n"
-                            "Use the list from the printer?"), printer_list, from_u8(current)),
-            _L("Toolhead for each lane"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-        if (dlg.ShowModal() != wxID_YES)
-            return;
-    }
-
+    // The printer knows where its lanes go, so its list replaces the one in the printer settings.
     printer_config.set_key_value("lane_toolhead_map", new ConfigOptionString(wanted));
     printer_tab->load_config(printer_config);
     show_SEMM_buttons();
     // Print settings shown only for a shared toolhead follow the new list.
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
 
-    if (current.empty())
+    if (!wanted.empty())
         p->plater->get_notification_manager()->push_notification(
             into_u8(format_wxstr(_L("Toolhead for each lane was read from the printer: %1%"), from_u8(wanted))));
 }
@@ -7060,14 +7016,9 @@ bool Sidebar::should_show_SEMM_buttons()
     bool is_bbl_vendor = preset_bundle.is_bbl_vendor();
     auto cfg = preset_bundle.printers.get_edited_preset().config;
 
-    // Orca: a multi-toolhead printer backed by a filament switcher (MMU) behaves like a SEMM printer
-    // for the purpose of adding filaments and editing the flushing-volume matrix. Treat the hybrid
-    // gate the same way so the add/delete-filament and flushing-volume buttons are available.
-    bool is_memm = cfg.has("multi_extruder_multi_material") && cfg.opt_bool("multi_extruder_multi_material");
-
     // A toolhead fed by several filament slots flushes on a slot change like a single extruder
     // multi-material printer does.
-    return cfg.opt_bool("single_extruder_multi_material") || is_memm || is_bbl_vendor || !active_lane_toolhead_map(cfg).empty();
+    return cfg.opt_bool("single_extruder_multi_material") || is_bbl_vendor || !active_lane_toolhead_map(cfg).empty();
 }
 
 void Sidebar::show_SEMM_buttons()
@@ -22336,7 +22287,26 @@ void Plater::reslice()
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": finished, started slicing for plate %1%") % p->partplate_list.get_curr_plate_index();
 }
 
-// Orca: with Multi-material per toolhead, the slice decides which filament changes are lane changes on one toolhead
+// Orca: with an active "Toolhead for each lane" list, puts each lane toolheads names (0-based, -1 for none) on that
+// toolhead alone in the printer settings, so its filament switch does not move it. The next filament sync gives the
+// lane both toolheads again. Returns whether the list is active.
+static bool pin_lane_toolhead_list(const std::vector<int> &toolheads)
+{
+    PresetBundle      &preset_bundle  = *wxGetApp().preset_bundle;
+    Tab               *printer_tab    = wxGetApp().get_tab(Preset::TYPE_PRINTER);
+    DynamicPrintConfig printer_config = preset_bundle.printers.get_edited_preset().config;
+    if (printer_tab == nullptr || active_lane_toolhead_map(printer_config).empty())
+        return false;
+    const std::string current = printer_config.opt_string("lane_toolhead_map");
+    const std::string pinned  = pin_lane_toolheads(current, toolheads, int(printer_config.option<ConfigOptionFloats>("nozzle_diameter")->size()));
+    if (!pinned.empty() && pinned != current) {
+        printer_config.set_key_value("lane_toolhead_map", new ConfigOptionString(pinned));
+        printer_tab->load_config(printer_config);
+    }
+    return true;
+}
+
+// Orca: with a "Toolhead for each lane" list, the slice decides which filament changes are lane changes on one toolhead
 // and which are tool switches: their retractions, and with Purge in prime tower their flushes. So when the trays
 // picked put a filament on another toolhead than it was sliced for, the plate is sliced again for those toolheads
 // before the print goes on.
@@ -22354,31 +22324,23 @@ bool Plater::reslice_for_toolheads(int plate_idx, const std::vector<int> &toolhe
     if (print == nullptr)
         return false;
     const PrintConfig &config = print->config();
-    if (config.nozzle_diameter.values.size() < 2 || !config.multi_extruder_multi_material.value || config.single_extruder_multi_material.value)
+    if (active_lane_toolhead_map(config).empty())
         return false;
 
     // The toolhead each filament was sliced on (filament_map is 1-based once sliced), and the lane toolheads the
     // prime tower planned its lane change flushes with.
     const std::vector<int> &sliced  = config.filament_map.values;
     const std::vector<int>  planned = print->lane_toolheads();
-    DynamicPrintConfig     &project = wxGetApp().preset_bundle->project_config;
-    std::vector<int>       &heads   = project.option<ConfigOptionInts>("filament_toolhead", true)->values;
-    std::vector<int>       &others  = project.option<ConfigOptionInts>("filament_switch_toolhead", true)->values;
     const bool              tower   = print->flushes_lane_changes_on_tower();
     bool                    changed = !plate->is_slice_result_valid();
-    for (size_t i = 0; i < toolheads.size() && i < heads.size(); ++i)
+    for (size_t i = 0; i < toolheads.size() && i < sliced.size(); ++i)
         if (toolheads[i] >= 0 && (toolheads[i] != (i < sliced.size() ? sliced[i] - 1 : -1) ||
                                   (tower && toolheads[i] != (i < planned.size() ? planned[i] : -1))))
             changed = true;
     if (!changed)
         return false;
     // The trays picked name the toolheads, so the new slice sends no lane to the other toolhead of its filament switch.
-    for (size_t i = 0; i < toolheads.size() && i < heads.size(); ++i)
-        if (toolheads[i] >= 0) {
-            heads[i] = toolheads[i];
-            if (i < others.size())
-                others[i] = -1;
-        }
+    pin_lane_toolhead_list(toolheads);
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": slicing plate " << plate_idx << " again for the toolheads of the trays picked";
     p->m_slice_all     = false;
@@ -22393,27 +22355,9 @@ bool Plater::reslice_for_toolheads(int plate_idx, const std::vector<int> &toolhe
 
 void Plater::apply_filament_toolheads(const std::vector<int> &toolheads)
 {
-    DynamicPrintConfig &project = wxGetApp().preset_bundle->project_config;
-    std::vector<int>   &heads   = project.option<ConfigOptionInts>("filament_toolhead", true)->values;
-    std::vector<int>   &others  = project.option<ConfigOptionInts>("filament_switch_toolhead", true)->values;
-    bool                changed = false;
-    // The layout names each filament's toolhead, so the slice sends none to the other toolhead of its filament switch.
-    for (size_t i = 0; i < toolheads.size() && i < heads.size(); ++i) {
-        if (toolheads[i] < 0)
-            continue;
-        if (heads[i] != toolheads[i]) {
-            heads[i] = toolheads[i];
-            changed  = true;
-        }
-        if (i < others.size() && others[i] >= 0) {
-            others[i] = -1;
-            changed   = true;
-        }
-    }
-    if (!changed)
+    if (!pin_lane_toolhead_list(toolheads))
         return;
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": slicing the plate again for the suggested spool layout";
-    update_project_dirty_from_presets();
     reslice();
 }
 

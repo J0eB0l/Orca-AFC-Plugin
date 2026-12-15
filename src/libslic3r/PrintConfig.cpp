@@ -153,14 +153,11 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
         if (is_bbl_printer) {
             if (index < config.filament_map.size())
                 extruder = config.filament_map.get_at(index);
-        } else if (config.multi_extruder_multi_material.value) {
-            // Orca: the toolhead ToolOrdering prints the filament on: the toolhead of its AFC lane
-            // (filament_toolhead), else a manual map. Otherwise filament n is extruder n.
-            const int toolhead = index < config.filament_toolhead.size() ? config.filament_toolhead.get_at(index) : -1;
-            if (toolhead >= 0 && size_t(toolhead) < config.nozzle_diameter.size())
-                extruder = toolhead + 1;
-            else if (config.filament_map_mode.value == fmmManual && index < config.filament_map.size())
-                extruder = config.filament_map.get_at(index);
+        } else if (!config.lane_toolhead_map.value.empty() && config.filament_map_mode.value == fmmManual &&
+                   index < config.filament_map.size()) {
+            // Orca: the toolhead the filament's lane rests on, which an active "Toolhead for each lane" list writes
+            // into the manual map (apply_lane_toolhead_map). Otherwise filament n is extruder n.
+            extruder = config.filament_map.get_at(index);
         }
     }
     return config.nozzle_diameter.get_at(extruder - 1);
@@ -180,50 +177,113 @@ ConfigOptionInts effective_physical_extruder_map(const ConfigOptionInts* explici
     return derived;
 }
 
-std::vector<int> parse_lane_toolhead_map(const std::string &text, int toolhead_count)
+// One toolhead number of a lane_toolhead_map entry, trimmed: 1..toolhead_count, or 0 when it is not one.
+static int parse_lane_toolhead(std::string text, int toolhead_count)
 {
-    std::vector<int> toolheads;
-    size_t           entry_begin = 0;
+    text.erase(0, text.find_first_not_of(" \t\r\n"));
+    text.erase(text.find_last_not_of(" \t\r\n") + 1);
+    if (text.empty() || text.size() > 9 || !std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+        return 0;
+    const int toolhead = std::atoi(text.c_str());
+    return toolhead >= 1 && toolhead <= toolhead_count ? toolhead : 0;
+}
+
+std::vector<std::vector<int>> parse_lane_toolhead_choices(const std::string &text, int toolhead_count)
+{
+    std::vector<std::vector<int>> lanes;
+    size_t                        entry_begin = 0;
     while (entry_begin <= text.size()) {
         size_t entry_end = text.find(',', entry_begin);
         if (entry_end == std::string::npos)
             entry_end = text.size();
-        std::string entry = text.substr(entry_begin, entry_end - entry_begin);
-        entry.erase(0, entry.find_first_not_of(" \t\r\n"));
-        entry.erase(entry.find_last_not_of(" \t\r\n") + 1);
-        // A blank text has no entries; a blank entry between commas is malformed.
-        if (entry.empty())
+        const std::string entry = text.substr(entry_begin, entry_end - entry_begin);
+        // A lane behind a filament switch lists the toolheads of its two outlets, "2|3".
+        std::vector<int> toolheads;
+        size_t           choice_begin = 0;
+        while (choice_begin <= entry.size()) {
+            size_t choice_end = entry.find('|', choice_begin);
+            if (choice_end == std::string::npos)
+                choice_end = entry.size();
+            // A blank text has no entries; a blank entry between commas or bars is malformed.
+            const int toolhead = parse_lane_toolhead(entry.substr(choice_begin, choice_end - choice_begin), toolhead_count);
+            if (toolhead == 0 || std::find(toolheads.begin(), toolheads.end(), toolhead) != toolheads.end())
+                return {};
+            toolheads.push_back(toolhead);
+            choice_begin = choice_end + 1;
+        }
+        if (toolheads.size() > 2)
             return {};
-        if (entry.size() > 9 || !std::all_of(entry.begin(), entry.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
-            return {};
-        const int toolhead = std::atoi(entry.c_str());
-        if (toolhead < 1 || toolhead > toolhead_count)
-            return {};
-        toolheads.push_back(toolhead);
+        lanes.push_back(std::move(toolheads));
         entry_begin = entry_end + 1;
     }
+    return lanes;
+}
+
+std::vector<int> parse_lane_toolhead_map(const std::string &text, int toolhead_count)
+{
+    std::vector<int> toolheads;
+    for (const std::vector<int> &choices : parse_lane_toolhead_choices(text, toolhead_count))
+        toolheads.push_back(choices.front());
     return toolheads;
 }
 
-std::string lane_toolhead_map_from_extruder_indices(const std::vector<int> &extruder_index_of_slot, int toolhead_count)
+std::string lane_toolhead_map_from_extruder_choices(const std::vector<std::vector<int>> &extruder_indices_of_slot, int toolhead_count)
 {
     std::string text;
-    for (const int extruder_index : extruder_index_of_slot) {
-        if (extruder_index < 0 || extruder_index >= toolhead_count)
+    for (const std::vector<int> &extruder_indices : extruder_indices_of_slot) {
+        if (extruder_indices.empty() || extruder_indices.size() > 2)
             return {};
-        if (!text.empty())
-            text += ',';
-        text += std::to_string(extruder_index + 1);
+        std::string entry;
+        for (const int extruder_index : extruder_indices) {
+            if (extruder_index < 0 || extruder_index >= toolhead_count)
+                return {};
+            const std::string toolhead = std::to_string(extruder_index + 1);
+            if (!entry.empty() && entry == toolhead)
+                return {};
+            entry += (entry.empty() ? "" : "|") + toolhead;
+        }
+        text += (text.empty() ? "" : ",") + entry;
     }
     return text;
 }
 
+std::string lane_toolhead_map_from_extruder_indices(const std::vector<int> &extruder_index_of_slot, int toolhead_count)
+{
+    std::vector<std::vector<int>> choices;
+    for (const int extruder_index : extruder_index_of_slot)
+        choices.push_back({ extruder_index });
+    return lane_toolhead_map_from_extruder_choices(choices, toolhead_count);
+}
+
+std::string pin_lane_toolheads(const std::string &text, const std::vector<int> &extruder_index_of_slot, int toolhead_count)
+{
+    std::vector<std::vector<int>> choices = parse_lane_toolhead_choices(text, toolhead_count);
+    if (choices.empty())
+        return text;
+    for (std::vector<int> &toolheads : choices)
+        for (int &toolhead : toolheads)
+            --toolhead;
+    for (size_t slot = 0; slot < choices.size() && slot < extruder_index_of_slot.size(); ++slot)
+        if (extruder_index_of_slot[slot] >= 0 && extruder_index_of_slot[slot] < toolhead_count)
+            choices[slot] = { extruder_index_of_slot[slot] };
+    return lane_toolhead_map_from_extruder_choices(choices, toolhead_count);
+}
+
 std::map<int, std::vector<size_t>> filaments_sharing_a_toolhead(const std::vector<int> &toolheads, const std::vector<size_t> &filament_indices)
+{
+    std::vector<std::vector<int>> choices;
+    for (const int toolhead : toolheads)
+        choices.push_back({ toolhead });
+    return filaments_reaching_a_toolhead(choices, filament_indices);
+}
+
+std::map<int, std::vector<size_t>> filaments_reaching_a_toolhead(const std::vector<std::vector<int>> &toolheads, const std::vector<size_t> &filament_indices)
 {
     std::map<int, std::vector<size_t>> filaments_of_toolhead;
     for (const size_t filament : filament_indices)
         if (filament < toolheads.size())
-            filaments_of_toolhead[toolheads[filament]].push_back(filament);
+            for (const int toolhead : toolheads[filament])
+                filaments_of_toolhead[toolhead].push_back(filament);
     for (auto it = filaments_of_toolhead.begin(); it != filaments_of_toolhead.end();)
         it = it->second.size() < 2 ? filaments_of_toolhead.erase(it) : std::next(it);
     return filaments_of_toolhead;
@@ -238,6 +298,40 @@ std::vector<int> active_lane_toolhead_map(const ConfigBase &config)
         (single_extruder != nullptr && single_extruder->value))
         return {};
     return parse_lane_toolhead_map(map_text->value, int(nozzle_diameter->values.size()));
+}
+
+std::vector<std::vector<int>> active_lane_toolhead_choices(const ConfigBase &config)
+{
+    if (active_lane_toolhead_map(config).empty())
+        return {};
+    const auto *map_text = dynamic_cast<const ConfigOptionString*>(config.option("lane_toolhead_map"));
+    return parse_lane_toolhead_choices(map_text->value, int(static_cast<const ConfigOptionVectorBase*>(config.option("nozzle_diameter"))->size()));
+}
+
+SwitcherLanes switcher_lanes(const ConfigBase &config)
+{
+    SwitcherLanes lanes;
+    const std::vector<std::vector<int>> choices = active_lane_toolhead_choices(config);
+    if (!choices.empty()) {
+        // The two lanes of a pair of toolheads that rest on different ones come through the two inlets of
+        // one switch: an inlet rests on the outlet straight across from it.
+        std::vector<std::pair<int, int>> pairs; // first seen order of a switch's two toolheads
+        for (const std::vector<int> &toolheads : choices) {
+            lanes.own.push_back(toolheads.front() - 1);
+            lanes.other.push_back(toolheads.size() > 1 ? toolheads[1] - 1 : -1);
+            int inlet = -1;
+            if (toolheads.size() > 1) {
+                auto pair = std::find_if(pairs.begin(), pairs.end(), [&toolheads](const std::pair<int, int> &seen) {
+                    return (seen.first == toolheads[0] && seen.second == toolheads[1]) || (seen.first == toolheads[1] && seen.second == toolheads[0]);
+                });
+                if (pair == pairs.end())
+                    pair = pairs.insert(pairs.end(), { toolheads[0], toolheads[1] });
+                inlet = int(pair - pairs.begin()) * 2 + (pair->first == toolheads[0] ? 0 : 1);
+            }
+            lanes.inlet.push_back(inlet);
+        }
+    }
+    return lanes;
 }
 
 bool apply_lane_toolhead_map(DynamicPrintConfig &config)
@@ -3663,27 +3757,10 @@ void PrintConfigDef::init_fff_params()
     def->mode = comDevelop;
     def->set_default_value(new ConfigOptionFloats{-1});
 
-    // The toolhead the tray each filament slot was synced from feeds, on a multi-toolhead printer
-    // fed by a filament switcher, as a printer agent reports it; -1 = not known. Kept with the
-    // project like the filament colors. With "Purge in prime tower" it tells the wipe tower which
-    // tool changes swap the lane on a toolhead (Print::_make_wipe_tower).
+    // Orca: the toolhead each filament slot's lane prints on in a sliced file, 0-based, -1 = not known
+    // (Print::lane_toolheads). Written to the G-code only, for the printer side to send each lane there.
     // Internal use only, no translation.
     def = this->add("filament_toolhead", coInts);
-    def->mode = comDevelop;
-    def->set_default_value(new ConfigOptionInts{-1});
-
-    // Behind a filament switch, as a printer agent reports the tray each filament slot was synced from:
-    // the switch inlet its lane is plumbed into, the same number for every lane of that inlet, which
-    // holds one filament at a time (-1 = none), and the other toolhead the switch can send the lane to
-    // (-1 = none, or the filament keeps the toolhead it was given). With Multi-material per toolhead such
-    // a filament prints on whichever of its two toolheads makes the print shorter
-    // (ToolOrdering::get_recommended_filament_maps). Kept with the project like filament_toolhead.
-    // Internal use only, no translation.
-    def = this->add("filament_switch_inlet", coInts);
-    def->mode = comDevelop;
-    def->set_default_value(new ConfigOptionInts{-1});
-
-    def = this->add("filament_switch_toolhead", coInts);
     def->mode = comDevelop;
     def->set_default_value(new ConfigOptionInts{-1});
 
@@ -7633,6 +7710,7 @@ void PrintConfigDef::init_fff_params()
                      "Toolheads are numbered from 1: 1 is the first toolhead (T0 or extruder in the firmware). "
                      "Example: 1,1,2,3,4 means lanes 1 and 2 feed toolhead 1 and lanes 3 to 5 feed toolheads 2 to 4. "
                      "Filament 1 prints from lane 1, filament 2 from lane 2 and so on. "
+                     "A lane a filament switch can send to two toolheads lists both, separated by |, as in 1,2|3,2|3,4. "
                      "Flushing volumes are then used when a toolhead changes filament. "
                      "Leave empty when every toolhead has one lane.");
     def->mode = comAdvanced;
@@ -7772,25 +7850,6 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionStrings());
 
-    def = this->add("multi_extruder_multi_material", coBool);
-    def->label = L("Multi-material per toolhead");
-    def->tooltip = L("Enable this if your multi-toolhead printer is also fed by a filament switcher (an MMU/AMS-style unit), "
-                     "so it can carry more filaments than it has toolheads. When enabled, you can add more filaments than "
-                     "the number of extruders and edit the flushing volume matrix, as a single nozzle multi-material printer would. "
-                     "Only relevant when Single Extruder Multi Material is disabled and the printer has more than one extruder.");
-    def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionBool(false));
-
-    def = this->add("multi_extruder_multi_material_filament_count", coInt);
-    def->label = L("Number of filaments");
-    def->tooltip = L("Total number of filaments your filament switcher (MMU) can feed across all toolheads. "
-                     "This caps how many filaments you can add, and the filament list is restored to this count on restart. "
-                     "Only used when 'Multi-material per toolhead (MMU)' is enabled; should be at least the number of toolheads.");
-    def->min = 1;
-    def->max = 64; // MAXIMUM_EXTRUDER_NUMBER
-    def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionInt(1));
-
     def = this->add("manual_filament_change", coBool);
     def->label = L("Manual Filament Change");
     def->tooltip = L("Enable this option to omit the custom Change filament G-code only at the beginning of the print. "
@@ -7812,7 +7871,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("purge_in_prime_tower", coBool);
     def->label = L("Purge in prime tower");
-    def->tooltip = L("Purge remaining filament into prime tower. With Multi-material per toolhead, a lane change on a "
+    def->tooltip = L("Purge remaining filament into prime tower. With a \"Toolhead for each lane\" list, a lane change on a "
                      "toolhead is flushed on the prime tower, and a switch to a toolhead that already holds its filament only primes.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));

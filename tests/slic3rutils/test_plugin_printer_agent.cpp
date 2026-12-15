@@ -71,7 +71,8 @@ Agent make_agent(const std::string& body)
 const std::string OPERATIONS[] = {"get_agent_info", "disconnect_printer", "start_discovery", "get_user_selected_machine",
                                   "supports_upload_directories",
                                   "get_filament_sync_mode", "install_device_cert", "start_local_print", "request_bind_ticket",
-                                  "get_printer_web_url", "filament_slot_extruder_indices"};
+                                  "get_printer_web_url", "filament_slot_extruder_indices",
+                                  "filament_slot_extruder_choices"};
 
 // What NetworkAgent answers when no printer agent is set.
 void check_answers_like_no_agent(IPrinterAgent& agent)
@@ -90,6 +91,7 @@ void check_answers_like_no_agent(IPrinterAgent& agent)
     CHECK(ticket == "untouched");
     CHECK(agent.get_printer_web_url("dev").empty());
     CHECK(agent.filament_slot_extruder_indices().empty());
+    CHECK(agent.filament_slot_extruder_choices().empty());
 }
 
 std::string define_all(const std::string& signature_tail, const std::string& statement)
@@ -192,11 +194,26 @@ TEST_CASE("A working printer agent's answers reach the host unchanged", "[Plugin
     CHECK(agent->get_filament_sync_mode() == FilamentSyncMode::pull);
     CHECK(agent->supports_upload_directories());
     CHECK(agent->filament_slot_extruder_indices() == std::vector<int>{0, 0, 1, -1});
+    // Without its own choices, one per slot from the indices.
+    CHECK(agent->filament_slot_extruder_choices() == std::vector<std::vector<int>>{{0}, {0}, {1}, {}});
     CHECK(agent->get_printer_web_url("printer") == "http://printer");
     CHECK(agent->request_bind_ticket(&ticket) == 3);
     CHECK(ticket == "ticket");
     CHECK(agent->bind_detect("192.168.0.2", "secure", detect) == 0);
     CHECK(detect.dev_id == "192.168.0.2");
+}
+
+TEST_CASE("A printer agent reports both toolheads of a slot behind a filament switch", "[PluginPrinterAgent][Python]")
+{
+    ScopedPluginManager plugin_system;
+    if (!plugin_system.initialized)
+        SKIP("Bundled Python interpreter unavailable: " + PythonInterpreter::instance().last_error());
+    py::gil_scoped_acquire gil;
+
+    auto agent = make_agent("    def filament_slot_extruder_choices(self): return [[0], [1, 2], []]\n");
+    REQUIRE(agent.agent);
+
+    CHECK(agent->filament_slot_extruder_choices() == std::vector<std::vector<int>>{{0}, {1, 2}, {}});
 }
 
 TEST_CASE("A printer agent's disconnect_printer is not waited for past its deadline while the app closes", "[PluginPrinterAgent][Python]")

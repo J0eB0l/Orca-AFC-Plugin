@@ -247,10 +247,6 @@ public:
     // Loads a filament's preset into the filament tab without showing it, so that edits go to it. 0 based.
     bool load_filament_in_tab(size_t filament_id);
     void add_custom_filament(wxColour new_col, const std::string& preset_name = std::string(), bool skip_preset_validation = false);
-    // Orca: hybrid MMU — set the filament list to an exact count (used by the declared MMU filament count).
-    void set_filament_count(size_t n);
-    // Orca: hybrid MMU — effective filament cap = max(declared count, toolhead count), or unlimited if not in hybrid mode.
-    size_t get_mmu_filament_cap() const;
     bool is_new_project_in_gcode3mf();
     // BBS
     void on_bed_type_change(BedType bed_type);
@@ -759,9 +755,9 @@ public:
     // (-1 = as sliced), slices plate_idx again for them and calls resume(true) once that succeeds, else resume(false).
     // False when no new slice is needed.
     bool reslice_for_toolheads(int plate_idx, const std::vector<int> &toolheads, std::function<void(bool)> resume);
-    // Orca: Sync layout to AFC: each filament with a toolhead (>= 0) prints on it from now on (filament_toolhead),
-    // a lane behind a filament switch too (filament_switch_toolhead), until the filaments are synced again. The plate
-    // is sliced again when that changes anything.
+    // Orca: Sync layout to AFC: each filament with a toolhead (>= 0) prints on it alone from now on (its entry in
+    // "Toolhead for each lane"), a lane behind a filament switch too, until the filaments are synced again. The
+    // plate is sliced again when that changes anything.
     void apply_filament_toolheads(const std::vector<int> &toolheads);
     void reslice_SLA_supports(const ModelObject &object, bool postpone_error_messages = false);
     void reslice_SLA_hollowing(const ModelObject &object, bool postpone_error_messages = false);
