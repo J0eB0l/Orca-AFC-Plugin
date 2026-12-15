@@ -65,8 +65,7 @@ enum GCodeFlavor : unsigned char {
     gcfNoExtrusion
 };
 
-// How a filament is used across the model. Part of the multi-nozzle grouping data; not yet
-// read by the shipping slicer — the nozzle-centric FilamentGroup engine consumes it.
+// How a filament is used across the model.
 enum FilamentUsageType {
     SupportOnly,
     ModelOnly,
@@ -89,7 +88,7 @@ enum class FuzzySkinMode {
     Combined,
 };
 
-// ORCA: direction in which top_surface_expansion grows the top surfaces.
+// ORCA: direction in which top_surface_expansion and bottom_surface_expansion grow their surfaces.
 enum class TopSurfaceExpansionDirection {
     InwardAndOutward,
     Inward,
@@ -132,10 +131,17 @@ enum InfillPattern : int {
     ipCubic, ipAdaptiveCubic, ipQuarterCubic, ipSupportCubic, ipLightning,
     ipHoneycomb, ip3DHoneycomb, ipLateralHoneycomb, ipLateralLattice,
     ipCrossHatch, ipTpmsD, ipTpmsFK, ipGyroid,
-    ipConcentric, ipSpiralInset, ipHilbertCurve, ipArchimedeanChords, ipOctagramSpiral,
+    ipConcentric, ipContourConcentric, ipSpiralInset, ipHilbertCurve, ipArchimedeanChords, ipOctagramSpiral,
     ipSupportBase, ipConcentricInternal,
     ipCount,
 };
+
+// Orca: Surface patterns that the "global fill" options can fill in a single sweep across the holes.
+inline bool is_global_fill_pattern(InfillPattern pattern)
+{
+    return pattern == ipMonotonicLine || pattern == ipRectilinear || pattern == ipAlignedRectilinear ||
+           pattern == ipContourConcentric || pattern == ipArchimedeanChords || pattern == ipOctagramSpiral;
+}
 
 // Orca: Infill patterns that the "separated_infills" option can center on each connected body.
 inline bool is_separable_infill_pattern(InfillPattern pattern)
@@ -1053,12 +1059,19 @@ void set_variant_override(ConfigOptionVectorBase &target, const ConfigOptionVect
 // single value, gives every variant of a filament that filament's value; other lengths are left alone.
 void normalize_filament_values_to_variants(DynamicPrintConfig &config);
 
+// Orca: names the filament_extruder_variant column of each filament when filament_self_index numbers one
+// column per filament. A project saved before filament variants has no variant list of its own, so every
+// filament after the first has no column and resolves to filament 1's in get_config_index_base.
+void ensure_filament_variant_columns(DynamicPrintConfig &config, size_t filament_count);
+
 extern std::set<std::string> filament_dev_options;
 
 // Orca: a filament_dev_options option holds several values per filament, and how many is up to the
 // filament preset, so one filament's values cannot be replaced in place. This rebuilds each option from
 // filament_configs, one config per filament in slot order, as the filaments' values one after another.
-void set_filament_dev_options(DynamicPrintConfig &config, const std::vector<const DynamicPrintConfig *> &filament_configs);
+// Record the slot boundaries with the values. Keys retained from a project keep their original boundaries.
+void set_filament_dev_options(DynamicPrintConfig &config, const std::vector<const DynamicPrintConfig *> &filament_configs,
+                              const std::set<std::string> &preserve = {});
 
 // Orca: sizes the per-slot mixed-colour metadata options to new_slot_count, keeping the first
 // old_slot_count values; an option the config lacks is created.
@@ -1492,6 +1505,11 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInt,                  bottom_shell_layers))
     ((ConfigOptionFloat,                bottom_shell_thickness))
     ((ConfigOptionInt,                  bottom_color_penetration_layers))
+    ((ConfigOptionBool,                 range_spiral_mode))
+    ((ConfigOptionBool,                 range_spiral_mode_smooth))
+    ((ConfigOptionFloatOrPercent,       range_spiral_max_xy_smoothing))
+    ((ConfigOptionFloat,                range_spiral_starting_flow_ratio))
+    ((ConfigOptionFloat,                range_spiral_finishing_flow_ratio))
     ((ConfigOptionFloat,                bridge_angle))
     ((ConfigOptionFloat,                internal_bridge_angle)) // ORCA: Internal bridge angle override
     ((ConfigOptionBool,                 relative_bridge_angle)) // ORCA: Relative bridge angle flag
@@ -1509,6 +1527,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<InfillPattern>,  bottom_surface_pattern))
     ((ConfigOptionEnum<SurfaceFillOrder>, top_surface_fill_order))
     ((ConfigOptionEnum<SurfaceFillOrder>, bottom_surface_fill_order))
+    ((ConfigOptionBool,                 top_surface_global_fill))
+    ((ConfigOptionBool,                 bottom_surface_global_fill))
     ((ConfigOptionEnum<InfillPattern>, internal_solid_infill_pattern))
     ((ConfigOptionFloatOrPercent,       outer_wall_line_width))
     ((ConfigOptionFloatsNullable,       outer_wall_speed))
@@ -1612,6 +1632,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, top_surface_expansion))
     ((ConfigOptionFloat, top_surface_expansion_margin))
     ((ConfigOptionEnum<TopSurfaceExpansionDirection>, top_surface_expansion_direction))
+    ((ConfigOptionFloat, bottom_surface_expansion))
+    ((ConfigOptionFloat, bottom_surface_expansion_margin))
+    ((ConfigOptionEnum<TopSurfaceExpansionDirection>, bottom_surface_expansion_direction))
     ((ConfigOptionFloatsNullable, top_surface_speed))
     ((ConfigOptionFloatsOrPercentsNullable, top_surface_volumetric_flow))
     //BBS
@@ -1625,6 +1648,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     //SoftFever
     ((ConfigOptionFloatOrPercent,       min_width_top_surface))
     ((ConfigOptionBool,                 only_one_wall_first_layer))
+    ((ConfigOptionBool,                 only_one_wall_bottom))
     ((ConfigOptionFloat,                print_flow_ratio))
     ((ConfigOptionFloatOrPercent,       seam_gap))
     ((ConfigOptionBool,                 role_based_wipe_speed))
@@ -1879,6 +1903,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     // filament count for the hybrid workflow and is the count restored on restart. Only meaningful
     // when multi_extruder_multi_material is on.
     ((ConfigOptionInt,                 multi_extruder_multi_material_filament_count))
+    ((ConfigOptionString,              lane_toolhead_map))
     ((ConfigOptionBool,                manual_filament_change))
     // IDEX/IQEX (independent X extruder) — parallel printing support for IDEX/IQEX printers
     ((ConfigOptionBool,                is_imex))
@@ -1897,6 +1922,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<ToolChangeOrderingType>, toolchange_ordering))
     ((ConfigOptionString,              toolchange_cyclic_order))
     ((ConfigOptionBool,                toolchange_cyclic_first_layer))
+    ((ConfigOptionBool,                toolchange_cyclic_reduce_purge))
     ((ConfigOptionBool,                wipe_tower_no_sparse_layers))
     ((ConfigOptionBool,                wipe_tower_sparse_layers_combination))
     ((ConfigOptionString,              change_filament_gcode))
@@ -2856,6 +2882,20 @@ static bool has_zero_flush_volume_for_used_filaments(const std::vector<T> &fv_ma
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id);
 
 double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer);
+// Height-range modifier: layer Z inside [min, max), matching slice_volume band selection.
+inline bool layer_z_in_height_range(double z, const std::pair<coordf_t, coordf_t> &layer_height_range)
+{
+    return z >= layer_height_range.first - EPSILON && z < layer_height_range.second - EPSILON;
+}
+
+// Height-range modifier: true when DynamicPrintConfig enables per-band spiral vase.
+inline bool dynamic_config_range_spiral_mode(const DynamicPrintConfig *cfg)
+{
+    if (cfg == nullptr)
+        return false;
+    const ConfigOptionBool *opt = cfg->option<ConfigOptionBool>("range_spiral_mode");
+    return opt != nullptr && opt->value;
+}
 
 // physical_extruder_map has one entry per LOGICAL extruder -- the index space of
 // nozzle_diameter -- with each value a physical extruder index. It is NOT derivable from
@@ -2871,6 +2911,23 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
 // A profile has authored a map only when its length matches nozzle_count; otherwise the identity
 // is returned, the default upstream's printer sync starts from before it applies an authored map.
 ConfigOptionInts effective_physical_extruder_map(const ConfigOptionInts* explicit_pem, int nozzle_count);
+
+// lane_toolhead_map lists the toolhead (1-based) each lane of a filament switcher feeds, in tool number
+// order, on a multi-toolhead printer whose toolheads can be fed from more than one lane, e.g. "1,1,2,3,4".
+// Filament N prints from lane N, so the list also gives the toolhead of every filament.
+// Empty when the text is blank or an entry is not an integer in 1..toolhead_count.
+std::vector<int> parse_lane_toolhead_map(const std::string &text, int toolhead_count);
+// The lane_toolhead_map text for the 0-based extruder each lane feeds, as a printer reports it.
+// Empty when the list is empty or an entry is outside 0..toolhead_count-1.
+std::string lane_toolhead_map_from_extruder_indices(const std::vector<int> &extruder_index_of_slot, int toolhead_count);
+// Of the filaments filament_indices, the ones each 1-based toolhead of the parsed list feeds, for the
+// toolheads that feed more than one. Only such filaments are ever flushed into each other.
+std::map<int, std::vector<size_t>> filaments_sharing_a_toolhead(const std::vector<int> &toolheads, const std::vector<size_t> &filament_indices);
+// The parsed list when it applies: more than one nozzle and not single extruder multi material.
+std::vector<int> active_lane_toolhead_map(const ConfigBase &config);
+// Writes an active list into filament_map (slots past the list keep their value) and selects the
+// manual filament map mode, so the engine uses it as given. Returns whether a list was applied.
+bool apply_lane_toolhead_map(DynamicPrintConfig &config);
 
 } // namespace Slic3r
 

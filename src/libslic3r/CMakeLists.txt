@@ -118,6 +118,8 @@ set(lisbslic3r_sources
     ConnectedBodies.cpp
     ConnectedBodies.hpp
     ContourZ.cpp
+    CurveModel.cpp
+    CurveModel.hpp
     CustomGCode.cpp
     CustomGCode.hpp
     CutUtils.cpp
@@ -300,6 +302,8 @@ set(lisbslic3r_sources
     GCode/PreciseSeamInternal.hpp
     GCode/SmallAreaInfillFlowCompensator.cpp
     GCode/SmallAreaInfillFlowCompensator.hpp
+    GCode/SmallAreaInfillFlowCompensationModel.cpp
+    GCode/SmallAreaInfillFlowCompensationModel.hpp
     GCode/SpiralVase.cpp
     GCode/SpiralVase.hpp
     GCode/WipePathHelpers.cpp
@@ -351,6 +355,8 @@ set(lisbslic3r_sources
     InstanceLock.hpp
     Int128.hpp
     KDTreeIndirect.hpp
+    LaneLayout.cpp
+    LaneLayout.hpp
     Layer.cpp
     Layer.hpp
     LayerRegion.cpp
@@ -423,12 +429,17 @@ set(lisbslic3r_sources
     PresetBundle.cpp
     PresetBundle.hpp
     PrinterBedAssets.hpp
+    PrinterAssetRef.hpp
     PresetCacheFormat.cpp
     PresetCacheFormat.hpp
     Preset.cpp
     Preset.hpp
     PrincipalComponents2D.cpp
     PrincipalComponents2D.hpp
+    ProfileLibrary.cpp
+    ProfileLibrary.hpp
+    PublishSelection.cpp
+    PublishSelection.hpp
     PublishSettings.cpp
     PublishSettings.hpp
     PrintApply.cpp
@@ -594,6 +605,12 @@ if (SLIC3R_CAD)
     list(APPEND lisbslic3r_sources
             CAD/GeometryEngine.cpp
             CAD/GeometryEngine.hpp
+            CAD/TopoRemap.cpp
+            CAD/TopoRemap.hpp
+            CAD/Quotes.cpp
+            CAD/Quotes.hpp
+            CAD/PrintCheck.cpp
+            CAD/PrintCheck.hpp
             CAD/SketchEngine.cpp
             CAD/SketchEngine.hpp
             CAD/SketchConstraints.cpp
@@ -604,8 +621,29 @@ if (SLIC3R_CAD)
             CAD/SketchInference.hpp
             CAD/SketchImport.cpp
             CAD/SketchImport.hpp
+            CAD/SheetMetal.cpp
+            CAD/SheetMetal.hpp
             CAD/CadDocument.cpp
             CAD/CadDocument.hpp
+            CAD/CadDocumentInternal.hpp
+            CAD/CadDocumentVariables.cpp
+            CAD/CadDocumentRecipe.cpp
+            CAD/CadDocumentUndo.cpp
+            CAD/CadDocumentEdit.cpp
+            CAD/CadDocumentRecompute.cpp
+            CAD/CadDocumentApply.cpp
+            CAD/CadDocumentSketch.cpp
+            CAD/CadDocumentSwept.cpp
+            CAD/CadDocumentDressUp.cpp
+            CAD/CadDocumentHole.cpp
+            CAD/CadDocumentPattern.cpp
+            CAD/CadDocumentBodyOps.cpp
+            CAD/CadDocumentSurface.cpp
+            CAD/CadDocumentProject.cpp
+            CAD/CadDocumentDatum.cpp
+            CAD/CadDocumentMate.cpp
+            CAD/CadDocumentSheetMetal.cpp
+            CAD/CadFeatureFields.hpp
             CAD/ThreadStandards.cpp
             CAD/ThreadStandards.hpp
         )

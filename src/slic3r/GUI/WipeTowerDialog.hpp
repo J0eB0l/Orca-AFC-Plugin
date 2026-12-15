@@ -72,6 +72,8 @@ public:
 
 private:
 	static int CalcFlushingVolume(const wxColour& from_, const wxColour& to_, int min_flush_volume, int nozzle_flush_dataset);
+	// CalcFlushingVolumes() for one table of the dialog, cut down to the filaments the table shows.
+	VolumeMatrix CalcTableFlushingVolumes(int table) const;
 	wxString BuildTableObjStr();
 	wxString BuildTextObjStr(bool multi_language = true);
 	void StoreFlushData(int extruder_num, const std::vector<std::vector<double>>& flush_volume_vecs, const std::vector<double>& flush_multipliers);
@@ -85,14 +87,14 @@ private:
 	std::vector<double> m_flush_multipliers;
 	// Config indices of the physical (non-mixed) filaments, in table order.
 	std::vector<size_t> m_physical_indices;
+	// Config indices of the filaments each table of the dialog shows, in table order.
+	std::vector<std::vector<size_t>> m_table_indices;
+	// With a lane toolhead map the dialog has one table per toolhead that feeds several
+	// filaments (or one table of all filaments when no toolhead does) and one multiplier, which
+	// GetFlattenMatrix and GetMultipliers copy to every nozzle block of the config.
+	bool m_shared_matrix_for_all_nozzles{ false };
+	int  m_nozzle_block_count{ 1 };
 	bool m_submit_flag{ false };
-
-	// TODO(hybrid-mmu phase 2c): TEMPORARY. Remove once per-toolhead flush matrices land.
-	// Orca: hybrid MMU (multi_extruder_multi_material) interim — edit a single shared
-	// flushing matrix as if the MMU can route any filament to any toolhead, then
-	// replicate it to every physical toolhead block on save.
-	bool m_single_matrix_mode{ false };
-	int  m_physical_nozzle_num{ 1 };
 };
 
 #endif  // _WIPE_TOWER_DIALOG_H_
