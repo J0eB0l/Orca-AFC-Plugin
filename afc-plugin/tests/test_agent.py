@@ -1889,9 +1889,9 @@ class PrintTest(Case):
         code, _ = self.start(self.print_params(filename=self.project(plate)))
         self.assertEqual(code, 0)
         lines = self.fake.uploads["Cube_box_plate_1.gcode"].decode().splitlines()
-        self.assertEqual(lines[4:8], ["AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T0 EXTRUDER=extruder1 UNLOAD=1",
-                                      "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T4 EXTRUDER=extruder UNLOAD=1",
-                                      "PRINT_START TOOL=4", "T4"])
+        self.assertEqual(lines[4:8], ["PRINT_START TOOL=4",
+                                      "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T0 EXTRUDER=extruder1 UNLOAD=1",
+                                      "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T4 EXTRUDER=extruder UNLOAD=1", "T4"])
         self.assertEqual(sum(line.startswith("AFC_BRIDGEBOX_SWITCH_ASSIGN") for line in lines), 2)
 
     def test_a_file_with_no_lane_behind_a_filament_switch_is_as_it_was(self):
@@ -2214,7 +2214,7 @@ class FileTest(unittest.TestCase):
         # the change from T4 to T0 is a lane change in one toolhead and gets its purge.
         moved = Snapshot(present=True, lanes=[snap.lanes[0], Lane(name="lane5", maps=["T4"], extruder="extruder",
                                                                     extruder_index=0)])
-        self.assertEqual(first, afc_agent.prepare(text, job, moved).replace(HEADER, HEADER + line))
+        self.assertEqual(first, afc_agent.prepare(text, job, moved).replace("PRINT_START TOOL=4\n", "PRINT_START TOOL=4\n" + line))
         self.assertIn("T0 PURGE_LENGTH=", first)
         self.assertNotIn("PURGE_LENGTH=", afc_agent.prepare(text, job, plain))
         self.assertEqual(afc_agent.prepare(first, job, snap), first)  # the stored file, printed again
@@ -2222,13 +2222,13 @@ class FileTest(unittest.TestCase):
         # where lane5 is: each lane stays in its own toolhead and nothing is purged.
         again = afc_agent.prepare(first, afc_agent.PrintJob(ams_mapping="[0,4]"), snap)
         self.assertEqual(again, afc_agent.prepare(text, afc_agent.PrintJob(ams_mapping="[0,4]"), plain).replace(
-            HEADER, HEADER + line.replace("EXTRUDER=extruder ", "EXTRUDER=extruder1 ")))
+            "PRINT_START TOOL=0\n", "PRINT_START TOOL=0\n" + line.replace("EXTRUDER=extruder ", "EXTRUDER=extruder1 ")))
         # A U1's print switches follow them, in the stored file printed again too.
         snap.u1_print = U1PrintOptions(True, True, False, False)
         u1 = afc_agent.prepare(text, job, snap)
         lines = u1.splitlines()
-        self.assertEqual((lines[4], lines[6]), (line.strip(), "PRINT_START TOOL=4"))
-        self.assertTrue(lines[5].startswith("SET_PRINT_PREFERENCES "))
+        self.assertEqual(lines[5:7], ["PRINT_START TOOL=4", line.strip()])
+        self.assertTrue(lines[4].startswith("SET_PRINT_PREFERENCES "))
         self.assertEqual(afc_agent.prepare(u1, job, snap), u1)
 
     def test_prepare_keeps_a_flow_dynamics_test_k(self):

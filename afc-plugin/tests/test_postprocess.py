@@ -60,8 +60,9 @@ class PostProcessTest(unittest.TestCase):
         self.write(BODY + CONFIG.replace("; CONFIG_BLOCK_END", "; filament_toolhead = 1,0\n; CONFIG_BLOCK_END") % "klipper")
         message = postprocess.process_file(self.path, {}, lambda key: None)
         lines = self.read().splitlines()
-        self.assertEqual(lines[0], "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T0 EXTRUDER=extruder1 UNLOAD=1")
-        self.assertEqual(lines[1], "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T1 EXTRUDER=extruder UNLOAD=1")
+        self.assertEqual(lines[0], "PRINT_START TOOL=0")
+        self.assertEqual(lines[1], "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T0 EXTRUDER=extruder1 UNLOAD=1")
+        self.assertEqual(lines[2], "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T1 EXTRUDER=extruder UNLOAD=1")
         # T0's lane prints from the other toolhead now, so the change to T1 swaps toolheads and purges nothing.
         self.assertIn("T1", lines)
         self.assertIn("0 lane-change purges", message)

@@ -108,6 +108,7 @@ _A_PARAM = re.compile(r"[ \t]A\d", re.I)
 _PREEXTRUDE_LINE = re.compile(r"^[ \t]*SM_PRINT_PREEXTRUDE_FILAMENT(?=[ \t;\r\n]|$)", re.I)
 _PREEXTRUDE_INDEX = re.compile(r"(?<=[ \t])INDEX=(\d+)", re.I)
 _START_LINE = re.compile(r"^[ \t]*(PRINT_START|START_PRINT)(?=[ \t;\r\n]|$)", re.I)
+_START_LINES = re.compile(r"^[ \t]*(PRINT_START|START_PRINT)(?=[ \t;\r\n]|$)", re.I | re.M)
 _START_TOOL = re.compile(r"(?<=[ \t])(TOOL|INITIAL_TOOL)=(\d+)", re.I)
 _START_TEMP = re.compile(r"(?<=[ \t])T(\d+)_TEMP=", re.I)
 _PA_LINE = re.compile(r"^[ \t]*SET_PRESSURE_ADVANCE(?=[ \t;\r\n]|$)", re.I)
@@ -721,11 +722,13 @@ def switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> list:
 
 
 def add_switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> str:
-    """The file with its switch_lines() before its first command, and after
-    each `; AFC_SWITCH_MOVE T<n> TOOLHEAD=<toolhead>` the line that puts the
-    lane of T<n> on that toolhead, unloading it first, for the T line below to
-    load it there. These take the place of those an earlier print left. A file
-    that prints no lane behind a filament switch comes back as it was."""
+    """The file with its switch_lines() right after its PRINT_START, where the
+    printer is homed, leveled and heated for the unloads they may run (before
+    its first command when it has none), and after each
+    `; AFC_SWITCH_MOVE T<n> TOOLHEAD=<toolhead>` the line that puts the lane
+    of T<n> on that toolhead, unloading it first, for the T line below to load
+    it there. These take the place of those an earlier print left. A file that
+    prints no lane behind a filament switch comes back as it was."""
     def move(match):
         tool = int(match.group(1))
         extruder = switch_outlets(snapshot, tool).get(int(match.group(2)), "")
@@ -733,7 +736,16 @@ def add_switch_lines(text: str, snapshot: Snapshot, settings: FileSettings) -> s
 
     text = _SWITCH_MOVE.sub(move, _SWITCH_LINE.sub("", text))
     lines = switch_lines(text, snapshot, settings)
-    return insert_after_header(text, ("\r\n" if "\r\n" in text else "\n").join(lines)) if lines else text
+    if not lines:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    start = _START_LINES.search(text)
+    if start is None:
+        return insert_after_header(text, newline.join(lines))
+    end = text.find("\n", start.end())
+    end = len(text) if end < 0 else end + 1
+    head = text[:end] if text[:end].endswith("\n") else text[:end] + newline
+    return head + newline.join(lines) + newline + text[end:]
 
 
 def insert_after_header(text: str, line: str) -> str:

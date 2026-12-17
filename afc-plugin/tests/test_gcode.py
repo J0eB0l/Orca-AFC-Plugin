@@ -503,6 +503,13 @@ def assign(tool, extruder):
     return "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T%d EXTRUDER=%s UNLOAD=1\n" % (tool, extruder)
 
 
+def started(head, lines, rest):
+    """head and rest with lines right after rest's PRINT_START line."""
+    at = rest.index("PRINT_START")
+    end = rest.index("\n", at) + 1
+    return head + rest[:end] + lines + rest[end:]
+
+
 class SwitchLinesTest(unittest.TestCase):
     HEAD = "; HEADER_BLOCK_START\n; x\n; HEADER_BLOCK_END\n"
     BODY = "PRINT_START TOOL=1\nT1\nG1 X1 E1\nT0\nG1 X2 E1\nT2\nG1 X3 E1\n"
@@ -548,17 +555,17 @@ class SwitchLinesTest(unittest.TestCase):
         self.assertEqual(self.planned("0,4,5"), {0: 4, 1: 4, 2: 0})  # toolhead 0 is no outlet; T2 is on no switch
 
     def test_a_line_for_each_t_number_behind_a_switch(self):
-        # In the order of the T numbers, before the first command; T2's lane is on no switch.
+        # In the order of the T numbers, right after PRINT_START; T2's lane is on no switch.
         self.assertEqual(self.added(self.sliced("5,4,0")),
-                         self.HEAD + assign(0, "extruder5") + assign(1, "extruder4") + self.sliced("5,4,0", head=""))
+                         started(self.HEAD, assign(0, "extruder5") + assign(1, "extruder4"), self.sliced("5,4,0", head="")))
         # Also for the extruder a lane is on now: it may not be when the file prints.
         self.assertEqual(self.added(self.sliced("4,5,0")),
-                         self.HEAD + assign(0, "extruder4") + assign(1, "extruder5") + self.sliced("4,5,0", head=""))
+                         started(self.HEAD, assign(0, "extruder4") + assign(1, "extruder5"), self.sliced("4,5,0", head="")))
 
     def test_a_switch_that_is_not_calibrated_or_not_answering(self):
         snap = switch_snapshot()
         snap.switches[0].calibrated = snap.switches[0].answering = False
-        self.assertEqual(self.added(self.sliced("5,4,0"), snap).splitlines()[3:5],
+        self.assertEqual(self.added(self.sliced("5,4,0"), snap).splitlines()[4:6],
                          [assign(0, "extruder5").strip(), assign(1, "extruder4").strip()])
 
     def test_no_line_for_a_toolhead_that_is_not_known(self):
@@ -567,19 +574,19 @@ class SwitchLinesTest(unittest.TestCase):
             with self.subTest(toolheads=toolheads):
                 self.assertEqual(self.added(text), text)
         # Only filament 0's is known.
-        self.assertEqual(self.added(self.sliced("5")), self.HEAD + assign(0, "extruder5") + self.sliced("5", head=""))
+        self.assertEqual(self.added(self.sliced("5")), started(self.HEAD, assign(0, "extruder5"), self.sliced("5", head="")))
 
     def test_no_line_for_a_toolhead_the_switch_does_not_feed(self):
         text = self.sliced("0,1,0")
         self.assertEqual(self.added(text), text)
         text = self.sliced("0,4,5")  # T2 sliced for an outlet's toolhead, its lane on no switch
-        self.assertEqual(self.added(text), self.HEAD + assign(1, "extruder4") + self.sliced("0,4,5", head=""))
+        self.assertEqual(self.added(text), started(self.HEAD, assign(1, "extruder4"), self.sliced("0,4,5", head="")))
 
     def test_no_line_for_an_outlet_not_in_use(self):
         snap = switch_snapshot()
         snap.switches[0].outlets[0].extruder = ""
         text = self.sliced("5,4,0")
-        self.assertEqual(self.added(text, snap), self.HEAD + assign(0, "extruder5") + self.sliced("5,4,0", head=""))
+        self.assertEqual(self.added(text, snap), started(self.HEAD, assign(0, "extruder5"), self.sliced("5,4,0", head="")))
         snap.switches[0].outlets[1].extruder = "extruder5;M112"
         self.assertEqual(self.added(text, snap), text)
 
@@ -600,7 +607,7 @@ class SwitchLinesTest(unittest.TestCase):
         text = g.transform(text, g.Plan(tools={0: 7, 2: 0})).text
         self.assertEqual(g.tool_filaments(text), {7: [0], 0: [2]})
         out = self.added(text)
-        self.assertEqual(out, self.HEAD + assign(0, "extruder4") + assign(7, "extruder5") + text[len(self.HEAD):])
+        self.assertEqual(out, started(self.HEAD, assign(0, "extruder4") + assign(7, "extruder5"), text[len(self.HEAD):]))
         self.assertEqual([line for line in out.splitlines() if line[:1] == "T"], ["T1", "T7", "T0"])
 
     def test_filaments_of_one_t_number(self):
@@ -620,20 +627,20 @@ class SwitchLinesTest(unittest.TestCase):
         # Now T0's lane is on no switch and T1's switch feeds other toolheads.
         snap = switch_snapshot()
         del snap.switches[0].lanes["lane4"]
-        self.assertEqual(self.added(first, snap), self.HEAD + assign(1, "extruder4") + self.sliced("5,4,0", head=""))
+        self.assertEqual(self.added(first, snap), started(self.HEAD, assign(1, "extruder4"), self.sliced("5,4,0", head="")))
         snap.switches[0].outlets = [SwitchOutlet("A", "extruder2"), SwitchOutlet("B", "extruder3")]
         self.assertEqual(self.added(first, snap), self.sliced("5,4,0"))
         # A line of the same command written another way is the file's own.
         own = self.sliced("5,4,0", body="AFC_BRIDGEBOX_SWITCH_ASSIGN LANE=lane4 EXTRUDER=extruder5 UNLOAD=1\n"
                                         "AFC_BRIDGEBOX_SWITCH_ASSIGN TOOL=T0 EXTRUDER=extruder5\n" + self.BODY)
         self.assertEqual(self.added(own, snap), own)
-        self.assertEqual(self.added(own), self.HEAD + assign(0, "extruder5") + assign(1, "extruder4") + own[len(self.HEAD):])
+        self.assertEqual(self.added(own), started(self.HEAD, assign(0, "extruder5") + assign(1, "extruder4"), own[len(self.HEAD):]))
 
     def test_keeps_windows_line_ends(self):
         text = self.sliced("5,4,0").replace("\n", "\r\n")
         out = self.added(text)
-        self.assertEqual(out, (self.HEAD + assign(0, "extruder5") + assign(1, "extruder4")).replace("\n", "\r\n")
-                         + text[len(self.HEAD.replace("\n", "\r\n")):])
+        self.assertEqual(out, started(self.HEAD, assign(0, "extruder5") + assign(1, "extruder4"),
+                                      self.sliced("5,4,0", head="")).replace("\n", "\r\n"))
         self.assertEqual(self.added(out), out)
 
 
@@ -660,7 +667,7 @@ class SwitchMoveTest(unittest.TestCase):
     def test_a_move_gets_the_line_that_puts_its_lane_on_that_toolhead(self):
         text = self.HEAD + self.BODY + self.CONFIG
         out = g.add_switch_lines(text, switch_snapshot(), g.FileSettings.from_config(g.read_config_block(text)))
-        self.assertEqual(out, self.HEAD + assign(0, "extruder5") + assign(1, "extruder4") + self.START
+        self.assertEqual(out, started(self.HEAD, assign(0, "extruder5") + assign(1, "extruder4"), self.START)
                          + switch_move(0, 4) + assign(0, "extruder4") + "T0\nG1 X3 E1\n"
                          + switch_move(0, 5) + assign(0, "extruder5") + "T0\nG1 X4 E1\n" + self.CONFIG)
 
