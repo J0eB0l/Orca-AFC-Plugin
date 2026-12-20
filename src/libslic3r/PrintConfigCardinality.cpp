@@ -104,6 +104,12 @@ static const std::set<std::string> custom_keys = {
     "printer_plugins",
     "printer_asset_plugins",
 
+    // Orca AFC: owner-sized lists. afc_unit_order names AFC units; filament_toolhead is written by the slice and
+    // spool_pressure_advance by PresetBundle's slot sizing (-1 for a slot with none).
+    "afc_unit_order",
+    "filament_toolhead",
+    "spool_pressure_advance",
+
     // IDEX/IQEX parallel-print modes: one entry per user-defined mode, not per extruder.
     "imex_mode_names",
     "imex_mode_active_tools",
