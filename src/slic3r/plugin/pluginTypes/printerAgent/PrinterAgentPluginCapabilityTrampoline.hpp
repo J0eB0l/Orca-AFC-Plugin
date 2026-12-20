@@ -209,11 +209,6 @@ public:
         ORCA_PY_AGENT_OVERRIDE_DEFAULT(bool, fetch_filament_info, dev_id, sync_mode);
     }
 
-    std::vector<int> filament_slot_extruder_indices() const override
-    {
-        ORCA_PY_AGENT_OVERRIDE_DEFAULT(std::vector<int>, filament_slot_extruder_indices);
-    }
-
     std::vector<std::vector<int>> filament_slot_extruder_choices() const override
     {
         ORCA_PY_AGENT_OVERRIDE_DEFAULT(std::vector<std::vector<int>>, filament_slot_extruder_choices);

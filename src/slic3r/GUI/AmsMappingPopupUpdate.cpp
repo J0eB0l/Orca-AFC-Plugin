@@ -493,6 +493,9 @@ void AmsMapingPopup::update_title(MachineObject* obj)
                 obj->printer_type, MAIN_EXTRUDER_ID, ToolHeadComponent::Nozzle, ToolHeadNameCase::LowerCase)) : _L("right nozzle");
             m_title_text->SetLabelText(wxString::Format(_L("Please select the filament installed on the %s."), nozzle_name));
             return;
+        } else if (m_show_type == ShowType::LEFT_AND_RIGHT_DYNAMIC) {
+            m_title_text->SetLabelText(_L("Please select the filament."));
+            return;
         }
     } else if (nozzle_nums == 1) {
         m_split_line_panel->Hide();
@@ -729,4 +732,4 @@ void AmsMapingPopup::add_ext_ams_mapping(TrayData tray_data, MappingItem* item)
     item->set_tray_index(_L("Ext"));
 }
 
-} // namespace Slic3r::GUI
+} // namespace Slic3r::GUI

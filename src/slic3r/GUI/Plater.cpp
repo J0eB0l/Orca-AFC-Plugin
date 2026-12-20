@@ -40,6 +40,8 @@
 #include "libslic3r/FlushVolCalc.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Machine.hpp"
+#include "libslic3r/MachineTopology.hpp"
 #include "libslic3r/Technologies.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/PrintBase.hpp"
@@ -2440,6 +2442,49 @@ void Sidebar::priv::update_extruder_separator_icon(bool show, bool ready)
         m_panel_printer_content->Refresh();
 }
 
+// The hotends installed in a printer's rack, as per-slot rack keys. Each hotend sits at the address
+// the printer reports (on the H3C 0 for the toolhead, 1..8 for the docks), as in Bambu Studio.
+// Printers that report no address keep the rack nozzle id, and the toolhead's hotend takes the first
+// vacant position. Slots the printer reports no size for count as empty. Empty when the printer has
+// no rack.
+static MultiNozzleRackSlots collect_multi_nozzle_rack_from_machine(MachineObject *obj, int slot_count)
+{
+    MultiNozzleRackSlots rack;
+    if (obj == nullptr || obj->GetNozzleSystem() == nullptr || slot_count < 2)
+        return rack;
+    const DevNozzleSystem *nozzle_system = obj->GetNozzleSystem();
+    if (nozzle_system->GetRackNozzles().empty())
+        return rack;
+    std::vector<DevNozzle>                            reported;
+    std::vector<MultiNozzleUtils::ReportedRackHotend> hotends;
+    const auto report = [&reported, &hotends](const DevNozzle &nozzle, bool on_toolhead) {
+        if (nozzle.IsEmpty())
+            return;
+        reported.emplace_back(nozzle);
+        hotends.push_back({on_toolhead, nozzle.GetNozzleId(), nozzle.GetAddrId()});
+    };
+    for (const auto &[id, nozzle] : nozzle_system->GetRackNozzles())
+        report(nozzle, false);
+    for (const auto &[id, nozzle] : nozzle_system->GetExtNozzles())
+        report(nozzle, true);
+    const std::vector<int> placed = MultiNozzleUtils::place_rack_hotends(hotends, slot_count);
+    int installed = 0;
+    for (size_t slot = 0; slot < placed.size(); ++slot) {
+        if (placed[slot] < 0)
+            continue;
+        const DevNozzle *nozzle = &reported[size_t(placed[slot])];
+        if (nozzle->GetNozzleDiameter() <= 0.f || nozzle->IsUnknown() || !nozzle->IsNormal())
+            continue;
+        rack.volume_types.emplace_back(int(DevNozzle::ToNozzleVolumeType(nozzle->GetNozzleFlowType())));
+        rack.diameters.emplace_back(std::round(double(nozzle->GetNozzleDiameter()) * 100.) / 100.);
+        rack.slots.emplace_back(int(slot));
+        ++installed;
+    }
+    if (installed > 0)
+        rack.counts = {installed};
+    return rack;
+}
+
 bool Sidebar::priv::sync_extruder_list(bool &only_external_material, bool is_manual)
 {
     MachineObject *obj = wxGetApp().getDeviceManager()->get_selected_machine();
@@ -2501,6 +2546,19 @@ bool Sidebar::priv::sync_extruder_list(bool &only_external_material, bool is_man
     bool support_multi_nozzle = extruder_max_nozzle_count != nullptr &&
                                 std::any_of(extruder_max_nozzle_count->values.begin(), extruder_max_nozzle_count->values.end(),
                                             [](int val) { return val > 1 && val != ConfigOptionIntsNullable::nil_value(); });
+    // Mixed nozzle sizes: slice for the hotends the rack actually holds. A one-extruder hotend rack (H3C) syncs
+    // its rack in every mode, so the sliced file names the printer's real rack slots, as Bambu Studio's does: the
+    // printer rejects a file that names hotends its rack does not hold (0502-4010). This runs before
+    // get_nozzle_options(), which has no option for a one-extruder printer and ends the sync there.
+    const bool single_ext_rack = is_single_ext_multi_nozzle(preset_bundle->printers.get_edited_preset().config);
+    if (preset_bundle->supports_multi_nozzle_diameter_mode() || single_ext_rack) {
+        const int slot_count = extruder_max_nozzle_count != nullptr && !extruder_max_nozzle_count->values.empty() &&
+                                       !extruder_max_nozzle_count->is_nil(0) ? extruder_max_nozzle_count->values.front() : 0;
+        preset_bundle->set_synced_multi_nozzle_rack(collect_multi_nozzle_rack_from_machine(obj, slot_count));
+        if (preset_bundle->multi_nozzle_diameter_mode() || single_ext_rack)
+            wxGetApp().plater()->update(false, true);
+    }
+
     auto nozzle_option = get_nozzle_options(obj, extruder_nums, support_multi_nozzle, is_manual);
     if (!nozzle_option && support_multi_nozzle)
         return false;
@@ -6651,7 +6709,7 @@ std::optional<Ops::Refusal> Sidebar::sync_ams_list(bool is_from_big_sync_btn)
         p->plater->keep_mixed_filaments_at_tail();
         GUI::wxGetApp().sidebar().load_ams_list(obj);
         // Before the sync dialog: the slots' toolheads are known even when the dialog is cancelled.
-        update_lane_toolhead_map_from_printer();
+        update_lane_feeds_from_printer();
     }
     if (std::optional<Ops::Refusal> refusal = Ops::ams_sync_refusal(Ops::ams_sync_state(), std::nullopt)) {
         // The warning that says why, with its way to the Device page. With no printer there is none.
@@ -6724,19 +6782,19 @@ std::optional<Ops::Refusal> Sidebar::sync_ams_list(bool is_from_big_sync_btn)
     return std::nullopt;
 }
 
-void Sidebar::update_lane_toolhead_map_from_printer()
+void Sidebar::update_lane_feeds_from_printer()
 {
     PresetBundle &preset_bundle = *wxGetApp().preset_bundle;
     Tab          *printer_tab   = wxGetApp().get_tab(Preset::TYPE_PRINTER);
     DeviceManager *devices      = wxGetApp().getDeviceManager();
     NetworkAgent  *agent        = devices != nullptr ? devices->get_agent() : nullptr;
-    if (printer_tab == nullptr || agent == nullptr || preset_bundle.is_bbl_vendor())
+    if (printer_tab == nullptr || agent == nullptr)
         return;
 
     DynamicPrintConfig printer_config  = preset_bundle.printers.get_edited_preset().config;
     const auto        *nozzle_diameter = printer_config.option<ConfigOptionFloats>("nozzle_diameter");
     if (nozzle_diameter == nullptr || nozzle_diameter->size() < 2 || printer_config.opt_bool("single_extruder_multi_material") ||
-        !printer_config.has("lane_toolhead_map"))
+        !printer_config.has("lane_feeds"))
         return;
     const int toolhead_count = int(nozzle_diameter->size());
 
@@ -6751,12 +6809,12 @@ void Sidebar::update_lane_toolhead_map_from_printer()
     for (size_t slot = 0; slot < extruders_of_slot.size(); ++slot)
         if (extruders_of_slot[slot].empty())
             extruders_of_slot[slot] = { slot < size_t(toolhead_count) ? int(slot) : 0 };
-    const std::string reported = lane_toolhead_map_from_extruder_choices(extruders_of_slot, toolhead_count);
+    const std::string reported = lane_feeds_from_extruder_choices(extruders_of_slot, toolhead_count);
     if (reported.empty())
         return;
 
-    const std::string current = boost::algorithm::trim_copy(printer_config.opt_string("lane_toolhead_map"));
-    if (parse_lane_toolhead_choices(current, toolhead_count) == parse_lane_toolhead_choices(reported, toolhead_count))
+    const std::string current = boost::algorithm::trim_copy(printer_config.opt_string("lane_feeds"));
+    if (parse_lane_feed_choices(current, toolhead_count) == parse_lane_feed_choices(reported, toolhead_count))
         return;
 
     // A printer with one slot per toolhead needs no list, unless a filament switch can move a slot.
@@ -6769,7 +6827,7 @@ void Sidebar::update_lane_toolhead_map_from_printer()
         return;
 
     // The printer knows where its lanes go, so its list replaces the one in the printer settings.
-    printer_config.set_key_value("lane_toolhead_map", new ConfigOptionString(wanted));
+    printer_config.set_key_value("lane_feeds", new ConfigOptionString(wanted));
     printer_tab->load_config(printer_config);
     show_SEMM_buttons();
     // Print settings shown only for a shared toolhead follow the new list.
@@ -6777,7 +6835,7 @@ void Sidebar::update_lane_toolhead_map_from_printer()
 
     if (!wanted.empty())
         p->plater->get_notification_manager()->push_notification(
-            into_u8(format_wxstr(_L("Toolhead for each lane was read from the printer: %1%"), from_u8(wanted))));
+            into_u8(format_wxstr(_L("Toolhead each lane feeds was read from the printer: %1%"), from_u8(wanted))));
 }
 
 Sidebar::AmsSyncApplied Sidebar::apply_ams_sync(bool direct_sync, std::map<int, AMSMapInfo> sync_maps, bool every_slot_changed,
@@ -7025,9 +7083,9 @@ bool Sidebar::should_show_SEMM_buttons()
     bool is_bbl_vendor = preset_bundle.is_bbl_vendor();
     auto cfg = preset_bundle.printers.get_edited_preset().config;
 
-    // A toolhead fed by several filament slots flushes on a slot change like a single extruder
+    // A toolhead fed by several lanes flushes on a lane change like a single extruder
     // multi-material printer does.
-    return cfg.opt_bool("single_extruder_multi_material") || is_bbl_vendor || !active_lane_toolhead_map(cfg).empty();
+    return cfg.opt_bool("single_extruder_multi_material") || is_bbl_vendor || !configured_lane_feeds(cfg).empty();
 }
 
 void Sidebar::show_SEMM_buttons()
@@ -9501,6 +9559,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
     bool dlg_cont = true;
     bool is_user_cancel = false;
     bool translate_old = false;
+    bool has_3mf_gcode = false;
     bool invalid_bed_exclude_area = false;
     int current_width = 0, current_depth = 0;
     double current_height = 0;
@@ -10161,6 +10220,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             }
                             if (const auto* colours_opt = config_loaded.option<ConfigOptionStrings>("filament_colour"))
                                 project_filament_count = colours_opt->size();
+                            has_3mf_gcode = has_3mf_gcode || std::any_of(plate_data.begin(), plate_data.end(), [](const PlateData* plate) { return !plate->gcode_file.empty(); });
                             partplate_list.load_from_3mf_structure(plate_data, project_filament_count);
                             partplate_list.update_slice_context_to_current_plate(background_process);
                             this->preview->update_gcode_result(partplate_list.get_current_slice_result());
@@ -10917,7 +10977,10 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         }
     }
 
-    if (load_config) {
+    // Keeps a sliced file's printer, using the conditions that load its G-code further down.
+    const bool is_sliced_file = load_model && load_config && model.objects.empty() && has_3mf_gcode;
+    // m_only_gcode skips a configuration imported while a .gcode file is previewed.
+    if (load_config && !is_sliced_file && !q->m_only_gcode) {
         DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
         if (dev) {
             MachineObject *obj = dev->get_selected_machine();
@@ -14226,8 +14289,8 @@ void Plater::priv::show_lane_layout_advice()
     notification_manager->close_notification_of_type(NotificationType::LaneLayoutAdvice);
 
     const std::optional<LaneLayoutAdvice> &advice = print->lane_layout_advice();
-    // Advice is given for a layout that saves at least one lane swap.
-    if (!advice || advice->best.lane_swaps >= advice->current.lane_swaps)
+    // The search moves filaments only for a layout that flushes less.
+    if (!advice || !advice->moves_filaments())
         return;
 
     wxString moves;
@@ -15720,6 +15783,22 @@ bool Plater::priv::check_ams_status_impl(bool is_slice_all)
         return true;
 
     MachineObject* obj = dev->get_selected_machine();
+    // One-extruder hotend rack (H3C): refresh the rack from the connected printer before every slice, without a
+    // dialog, so the file names the hotends the rack holds now (Bambu Studio asks to stay connected while slicing
+    // for the same reason). A printer that reports no rack yet keeps the last sync.
+    if (obj && !obj->is_multi_extruders()) {
+        PresetBundle *bundle  = wxGetApp().preset_bundle;
+        Preset       &printer = bundle->printers.get_edited_preset();
+        if (is_single_ext_multi_nozzle(printer.config) && printer.get_printer_type(bundle) == obj->get_show_printer_type()) {
+            const auto *max_count = printer.config.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+            MultiNozzleRackSlots rack = collect_multi_nozzle_rack_from_machine(obj, max_count->values.front());
+            int total = 0;
+            for (int count : rack.counts)
+                total += std::max(0, count);
+            if (total > 0)
+                bundle->set_synced_multi_nozzle_rack(std::move(rack));
+        }
+    }
     if (!obj || !obj->is_multi_extruders())
         return true;
     if (q->is_gcode_3mf() || q->only_gcode_mode() || q->get_partplate_list().get_curr_plate()->get_objects().empty()) {
@@ -19433,7 +19512,7 @@ void Plater::load_gcode(const wxString& filename)
     processor.init_filament_maps_and_nozzle_type_when_import_only_gcode();
     try
     {
-        GCodeProcessor::s_IsBBLPrinter = wxGetApp().preset_bundle->is_bbl_vendor();
+        processor.set_machine(Machine::from_bambu_flag(wxGetApp().preset_bundle->is_bbl_vendor()));
         processor.process_file(filename.ToUTF8().data());
     }
     catch (const std::exception& ex)
@@ -20922,12 +21001,18 @@ bool Plater::export_gcode_3mf(bool export_all, const boost::filesystem::path& gi
         unsigned int state = this->p->update_restart_background_process(false, false);
         if (state & priv::UPDATE_BACKGROUND_PROCESS_INVALID)
             return false;
-        // The file dialog's suggested name fills in the output file name template, which can index the slice's own
-        // results (filament_type[initial_tool]) and so fails on a plate not sliced yet: a caller that names the file
-        // never needs it.
-        if (output_path.empty())
-            default_output_file = this->p->background_process.output_filepath_for_project(
-                into_path(this->p->get_project_filename(".3mf")));
+        // Only generate a suggested name for the file dialog; a caller that names the file does not need one.
+        // The single-plate template can index slice results (filament_type[initial_tool]) and fail before slicing.
+        if (output_path.empty()) {
+            // Use the project filename for all plates; retain the output filename template for a single plate.
+            if (export_all) {
+                const wxString project_filename = this->get_project_filename(".3mf");
+                default_output_file = into_path(project_filename.IsEmpty() ? this->get_project_name() + ".3mf" : project_filename);
+            } else {
+                default_output_file = this->p->background_process.output_filepath_for_project(
+                    into_path(this->p->get_project_filename(".3mf")));
+            }
+        }
     }
     catch (const Slic3r::PlaceholderParserError& ex) {
         // Show the error with monospaced font.
@@ -22039,6 +22124,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
 
     for (ModelObject *model_object : p->model.objects)
         model_object->sync_painted_modifiers();
+    store_params.machine = Machine::from_bambu_flag(wxGetApp().preset_bundle->is_bbl_vendor());
     bool store_result = Slic3r::store_bbs_3mf(store_params);
     // reset designed info
     if (!has_design_info)
@@ -22296,7 +22382,7 @@ void Plater::reslice()
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": finished, started slicing for plate %1%") % p->partplate_list.get_curr_plate_index();
 }
 
-// Orca: with an active "Toolhead for each lane" list, puts each lane toolheads names (0-based, -1 for none) on that
+// Orca: with an active "Toolhead each lane feeds" list, puts each lane toolheads names (0-based, -1 for none) on that
 // toolhead alone in the printer settings, so its filament switch does not move it. The next filament sync gives the
 // lane both toolheads again. Returns whether the list is active.
 static bool pin_lane_toolhead_list(const std::vector<int> &toolheads)
@@ -22304,18 +22390,18 @@ static bool pin_lane_toolhead_list(const std::vector<int> &toolheads)
     PresetBundle      &preset_bundle  = *wxGetApp().preset_bundle;
     Tab               *printer_tab    = wxGetApp().get_tab(Preset::TYPE_PRINTER);
     DynamicPrintConfig printer_config = preset_bundle.printers.get_edited_preset().config;
-    if (printer_tab == nullptr || active_lane_toolhead_map(printer_config).empty())
+    if (printer_tab == nullptr || configured_lane_feeds(printer_config).empty())
         return false;
-    const std::string current = printer_config.opt_string("lane_toolhead_map");
+    const std::string current = printer_config.opt_string("lane_feeds");
     const std::string pinned  = pin_lane_toolheads(current, toolheads, int(printer_config.option<ConfigOptionFloats>("nozzle_diameter")->size()));
     if (!pinned.empty() && pinned != current) {
-        printer_config.set_key_value("lane_toolhead_map", new ConfigOptionString(pinned));
+        printer_config.set_key_value("lane_feeds", new ConfigOptionString(pinned));
         printer_tab->load_config(printer_config);
     }
     return true;
 }
 
-// Orca: with a "Toolhead for each lane" list, the slice decides which filament changes are lane changes on one toolhead
+// Orca: with a "Toolhead each lane feeds" list, the slice decides which filament changes are lane changes on one toolhead
 // and which are tool switches: their retractions, and with Purge in prime tower their flushes. So when the trays
 // picked put a filament on another toolhead than it was sliced for, the plate is sliced again for those toolheads
 // before the print goes on.
@@ -22333,7 +22419,7 @@ bool Plater::reslice_for_toolheads(int plate_idx, const std::vector<int> &toolhe
     if (print == nullptr)
         return false;
     const PrintConfig &config = print->config();
-    if (active_lane_toolhead_map(config).empty())
+    if (configured_lane_feeds(config).empty())
         return false;
 
     // The toolhead each filament was sliced on (filament_map is 1-based once sliced), and the lane toolheads the

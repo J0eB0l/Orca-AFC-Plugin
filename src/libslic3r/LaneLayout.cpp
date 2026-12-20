@@ -1,6 +1,7 @@
 #include "LaneLayout.hpp"
 
 #include "GCode/ToolOrdering.hpp"
+#include "MachineTopology.hpp"
 #include "ParallelForFirstError.hpp"
 #include "Print.hpp"
 #include "PrintConfig.hpp"
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <math.h>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -276,16 +278,17 @@ LaneLayoutCost lane_layout_cost(const std::vector<unsigned int> &filament_sequen
         const size_t toolhead = size_t(toolhead_of_filament[filament] - 1);
         const int    previous = last_filament_of_toolhead[toolhead];
 
-        double volume = previous == -1 ? lane_flush_volume_from_unknown_filament(settings, toolhead_of_filament, toolhead, filament) :
-                                         lane_flush_volume(settings, toolhead, size_t(previous), filament);
-        volume        = std::max(0., volume - value_at(settings.grab_length, toolhead, 0.) * 2.4);
-        const double diameter = value_at(settings.filament_diameter, filament, 1.75);
-        cost.flushed_length  += volume / (M_PI / 4. * diameter * diameter);
-        if (previous != -1 && previous != int(filament))
-            ++cost.lane_swaps;
-
         last_filament_of_toolhead[toolhead] = int(filament);
         printing                            = int(filament);
+        if (previous == -1)
+            continue;
+
+        const double volume   = std::max(0., lane_flush_volume(settings, toolhead, size_t(previous), filament) -
+                                                 value_at(settings.grab_length, toolhead, 0.) * 2.4);
+        const double diameter = value_at(settings.filament_diameter, filament, 1.75);
+        cost.flushed_length  += volume / (M_PI / 4. * diameter * diameter);
+        if (previous != int(filament))
+            ++cost.lane_swaps;
     }
     return cost;
 }
@@ -306,9 +309,12 @@ std::optional<LaneLayoutAdvice> best_lane_layout(const FilamentSequenceOnToolhea
 
 std::optional<LaneLayoutAdvice> lane_layout_advice(const Print &print)
 {
-    const PrintConfig     &config         = print.config();
-    const std::vector<int> lane_toolheads = active_lane_toolhead_map(config);
-    if (lane_toolheads.empty() || config.print_sequence.value == PrintSequence::ByObject)
+    const PrintConfig &config = print.config();
+    if (!print.flushes_per_toolhead() || config.print_sequence.value == PrintSequence::ByObject)
+        return std::nullopt;
+    const std::shared_ptr<const MachineTopology> topology       = print.topology();
+    const std::vector<int>                       lane_toolheads = toolheads_of_lanes(topology->material_units, int(topology->tools.size()));
+    if (lane_toolheads.empty())
         return std::nullopt;
     // Orca: a filament switch already sends its lanes to the toolhead that wastes the least (route_switch_lanes in
     // ToolOrdering), so moving spools has nothing to add to a print that uses one.

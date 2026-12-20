@@ -299,16 +299,12 @@ void PrinterAgentPluginCapability::RegisterBindings(pybind11::module_& module)
              "Called when get_filament_sync_mode() is Pull, before the host reads the printer's filament slots;\n"
              "sync_mode is FilamentSyncMode.Pull. Refresh the data and return True, or False when none is\n"
              "available. The default returns False.")
-        .def("filament_slot_extruder_indices", &PrinterAgentPluginCapability::filament_slot_extruder_indices,
-             "Optional. Return the 0-based printer extruder each filament slot (tool number) feeds, one entry per\n"
-             "slot and -1 for a slot the printer did not report, as of the last filament sync. A filament sync\n"
-             "fills the printer setting \"Toolhead for each lane\" from it. The default returns an empty list: the\n"
-             "printer does not report it.")
         .def("filament_slot_extruder_choices", &PrinterAgentPluginCapability::filament_slot_extruder_choices,
-             "Optional. Return every 0-based printer extruder each filament slot can feed, a list per slot with the\n"
-             "one it rests on first: two for a slot behind a filament switch, one per outlet, and none for a slot\n"
-             "the printer did not report. The filament sync prefers it to filament_slot_extruder_indices(), which\n"
-             "the default answers from, one each.")
+             "Optional. Return every 0-based printer extruder each filament slot (tool number) can feed, a list\n"
+             "per slot with the one it rests on first: two for a slot behind a filament switch, one per outlet,\n"
+             "and none for a slot the printer did not report, as of the last filament sync. A filament sync\n"
+             "fills the printer setting \"Toolhead each lane feeds\" from it. The default returns an empty list:\n"
+             "the printer does not report it.")
         .def("get_camera_url", &PrinterAgentPluginCapability::get_camera_url,
              "Return the camera URL of the connected printer, played as get_camera_stream_mode() says. The\n"
              "default returns \"\".")

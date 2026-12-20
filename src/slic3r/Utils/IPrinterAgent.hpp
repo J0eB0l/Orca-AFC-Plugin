@@ -2,6 +2,7 @@
 #define __I_PRINTER_AGENT_HPP__
 
 #include "bambu_networking.hpp"
+#include "libslic3r/MachineTopology.hpp"
 // why: these extend the BAMBU_NETWORK_* return space rather than opening a new one - the value
 // flows through the same int domain callers already compare against BAMBU_NETWORK_SUCCESS.
 // They live here and not in bambu_networking.hpp because that file is a vendor header replaced
@@ -523,25 +524,32 @@ public:
     virtual bool fetch_filament_info(std::string dev_id, FilamentSyncMode sync_mode = FilamentSyncMode::pull) { return false; }
 
     /**
-     * Get the 0-based printer extruder each filament slot (tool number) feeds, as last reported by the printer.
+     * Get the printer's material units and the tool each of their lanes feeds, in OPCP's shape, as last reported.
+     * A lane whose tool the printer did not report has -1 in lane_feeds.
      *
-     * @return One entry per filament slot, -1 for a slot the printer did not report;
-     *         empty when the printer does not report it.
+     * @return Empty when the printer does not report them.
      */
-    virtual std::vector<int> filament_slot_extruder_indices() const { return {}; }
+    virtual std::vector<MachineTopology::MaterialUnit> material_units() const { return {}; }
 
     /**
      * Orca: every 0-based printer extruder each filament slot can feed, the one it rests on first. A slot
      * behind a filament switch has two, one per outlet.
      *
      * @return One entry per filament slot, an empty one for a slot the printer did not report; empty when
-     *         the printer does not report it. The default gives filament_slot_extruder_indices(), one each.
+     *         the printer does not report it. The default reads material_units(): a lane's own tool, or the
+     *         two tools of a unit behind a switch.
      */
     virtual std::vector<std::vector<int>> filament_slot_extruder_choices() const
     {
         std::vector<std::vector<int>> choices;
-        for (const int extruder_index : filament_slot_extruder_indices())
-            choices.push_back(extruder_index >= 0 ? std::vector<int>{ extruder_index } : std::vector<int>{});
+        for (const MachineTopology::MaterialUnit &unit : material_units())
+            for (int lane = 0; lane < unit.lane_count; ++lane) {
+                if (!unit.lane_feeds.empty()) {
+                    const int tool = size_t(lane) < unit.lane_feeds.size() ? unit.lane_feeds[size_t(lane)] : -1;
+                    choices.push_back(tool >= 0 ? std::vector<int>{ tool } : std::vector<int>{});
+                } else
+                    choices.push_back(unit.feeds.size() <= 2 ? unit.feeds : std::vector<int>{});
+            }
         return choices;
     }
 

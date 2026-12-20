@@ -183,8 +183,8 @@ class Sidebar : public wxPanel
     SyncAmsInfoDialog*                      m_sync_dlg{nullptr};
 
     void update_sync_ams_btn_enable(wxUpdateUIEvent &e);
-    // Fills the printer setting "Toolhead for each lane" from what the printer reported with its lanes.
-    void update_lane_toolhead_map_from_printer();
+    // Fills the printer setting "Toolhead each lane feeds" from what the printer reported with its lanes.
+    void update_lane_feeds_from_printer();
 
 public:
     enum DockingState
@@ -756,7 +756,7 @@ public:
     // False when no new slice is needed.
     bool reslice_for_toolheads(int plate_idx, const std::vector<int> &toolheads, std::function<void(bool)> resume);
     // Orca: Sync layout to AFC: each filament with a toolhead (>= 0) prints on it alone from now on (its entry in
-    // "Toolhead for each lane"), a lane behind a filament switch too, until the filaments are synced again. The
+    // "Toolhead each lane feeds"), a lane behind a filament switch too, until the filaments are synced again. The
     // plate is sliced again when that changes anything.
     void apply_filament_toolheads(const std::vector<int> &toolheads);
     void reslice_SLA_supports(const ModelObject &object, bool postpone_error_messages = false);

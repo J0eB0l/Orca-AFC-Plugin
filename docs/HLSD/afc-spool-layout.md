@@ -1,7 +1,7 @@
 # AFC suggested spool layout
 
-On an AFC printer with several toolheads, each fed by its own lanes (the printer's "Toolhead for each lane"
-list, `lane_toolhead_map`), a filament prints on the toolhead its lane feeds. Which lane holds which spool therefore decides how
+On an AFC printer with several toolheads, each fed by its own lanes (the printer's "Toolhead each lane feeds"
+list, `lane_feeds`), a filament prints on the toolhead its lane feeds. Which lane holds which spool therefore decides how
 often each toolhead changes lanes. The suggested spool layout regroups a sliced plate's filaments
 onto the toolheads, picks a lane for each, lists the spools to move, and once they are moved writes
 the lanes back to AFC so nothing has to be scanned or typed in again. A printer with one toolhead has

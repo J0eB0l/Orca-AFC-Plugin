@@ -12,8 +12,9 @@ add_executable(${_TEST_NAME}_tests
 	test_extrusion_processor.cpp
 	test_exclusion_volumes.cpp
 	test_fan_mover.cpp
-	test_lane_toolhead_map.cpp
+	test_lane_feeds.cpp
 	test_fill.cpp
+	test_filament_grouping.cpp
 	test_flow.cpp
 	test_small_area_infill_flow_compensation.cpp
 	test_gcode_processor.cpp
@@ -24,6 +25,7 @@ add_executable(${_TEST_NAME}_tests
 	test_gcodewriter.cpp
 	test_imex_mode_gcode.cpp
 	test_imex_slice_offset.cpp
+	test_cardinality.cpp
 	test_model.cpp
 	test_multifilament.cpp
 	test_multimaterial_segmentation.cpp

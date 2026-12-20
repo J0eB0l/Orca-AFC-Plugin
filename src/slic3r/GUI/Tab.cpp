@@ -2644,11 +2644,11 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         }
     }
 
-    if (opt_key == "single_extruder_multi_material" || opt_key == "extruders_count" || opt_key == "lane_toolhead_map")
+    if (opt_key == "single_extruder_multi_material" || opt_key == "extruders_count" || opt_key == "lane_feeds")
         update_wiping_button_visibility();
 
     // The Flushing volumes button and the print settings follow whether a toolhead is shared by several filament slots.
-    if (opt_key == "lane_toolhead_map") {
+    if (opt_key == "lane_feeds") {
         wxGetApp().sidebar().show_SEMM_buttons();
         wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
     }
@@ -2977,10 +2977,10 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
     // of tools must not add or delete filament slots. Add/delete live in the sidebar (with their
     // own >= 1 and MAXIMUM_EXTRUDER_NUMBER bounds) and only the user changes the slot list.
 
-    //Orca: disable purge_in_prime_tower if single_extruder_multi_material is disabled, unless a "Toolhead for each lane"
+    //Orca: disable purge_in_prime_tower if single_extruder_multi_material is disabled, unless a "Toolhead each lane feeds"
     // list is set: it then flushes a toolhead's lane changes on the tower.
-    if ((opt_key == "single_extruder_multi_material" || opt_key == "lane_toolhead_map") &&
-        !m_config->opt_bool("single_extruder_multi_material") && active_lane_toolhead_map(*m_config).empty()) {
+    if ((opt_key == "single_extruder_multi_material" || opt_key == "lane_feeds") &&
+        !m_config->opt_bool("single_extruder_multi_material") && configured_lane_feeds(*m_config).empty()) {
         DynamicPrintConfig new_conf = *m_config;
         new_conf.set_key_value("purge_in_prime_tower", new ConfigOptionBool(false));
         m_config_manipulation.apply(m_config, &new_conf);
@@ -3600,6 +3600,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("internal_bridge_flow", "quality_settings_bridging#flow-ratio");
         optgroup->append_single_option_line("bridge_density", "quality_settings_bridging#bridge-density");
         optgroup->append_single_option_line("internal_bridge_density", "quality_settings_bridging#bridge-density");
+        optgroup->append_single_option_line("bridge_pattern", "quality_settings_bridging#bridge-pattern");
+        optgroup->append_single_option_line("bridge_fill_order", "quality_settings_bridging#bridge-pattern");
+        optgroup->append_single_option_line("bridge_global_fill", "quality_settings_bridging#bridge-pattern");
         optgroup->append_single_option_line("thick_bridges", "quality_settings_bridging#thick-bridges");
         optgroup->append_single_option_line("thick_internal_bridges", "quality_settings_bridging#thick-bridges");
         optgroup->append_single_option_line("enable_extra_bridge_layer", "quality_settings_bridging#extra-bridge-layers");
@@ -3734,8 +3737,17 @@ void TabPrint::build()
         optgroup->append_single_option_line("enable_overhang_speed", "speed_settings_overhang_speed#slow-down-for-overhang", 0);
 
         optgroup->append_single_option_line("slowdown_for_curled_perimeters", "speed_settings_overhang_speed#slow-down-for-curled-perimeters", 0);
-        Line line = { L("Overhang speed"), optgroup->get_option("overhang_1_4_speed", 0).opt.tooltip };
+        optgroup->append_single_option_line("allow_overhang_speedup", "speed_settings_overhang_speed#allow-overhang-speeds-above-wall-speed", 0);
+        Line line = { L("Overhang speed"),
+            // xgettext:no-c-format, no-boost-format
+            L("Overhang is the unsupported fraction of the wall line width. "
+            "Speeds are interpolated between targets at 10%, 25%, 50%, 75% and 87%. "
+            "The reference speed is the outer or inner wall speed after volumetric and scarf-seam limits; percentage values use this reference. "
+            "Targets above it print faster only with Allow overhang speeds above wall speed enabled; other targets retain existing path-speed limits. "
+            "Setting the first target to 0 disables interpolation below 10%. For the remaining targets, 0 uses wall speed at that point; "
+            "neighboring targets can still change speed in between.") };
         line.label_path = "speed_settings_overhang_speed#speed";
+        line.append_option(optgroup->get_option("overhang_0_4_speed", 0));
         line.append_option(optgroup->get_option("overhang_1_4_speed", 0));
         line.append_option(optgroup->get_option("overhang_2_4_speed", 0));
         line.append_option(optgroup->get_option("overhang_3_4_speed", 0));
@@ -6671,7 +6683,7 @@ if (is_marlin_flavor)
                 }
             });
         };
-        optgroup->append_single_option_line("lane_toolhead_map", "printer_multimaterial_setup#toolhead-for-each-lane");
+        optgroup->append_single_option_line("lane_feeds", "printer_multimaterial_setup#toolhead-each-lane-feeds");
         optgroup->append_single_option_line("manual_filament_change", "printer_multimaterial_setup#manual-filament-change");
         optgroup->append_single_option_line("bed_temperature_formula", "printer_basic_information_advanced#bed-temperature-type");
 
@@ -7434,9 +7446,9 @@ void TabPrinter::toggle_options()
         }
         toggle_option("extruders_count", !bSEMM, -1, _L("Extruder count cannot be edited in single extruder multimaterial mode."));
         toggle_option("manual_filament_change", bSEMM, -1, _L("Enable single extruder multimaterial mode to use manual filament changes."));
-        // Orca: with a "Toolhead for each lane" list it flushes a toolhead's lane changes on the tower.
-        toggle_option("purge_in_prime_tower", (bSEMM || !active_lane_toolhead_map(*m_config).empty()) && supports_wipe_tower_2, -1,
-            _L("Enable single extruder multimaterial mode or set \"Toolhead for each lane\", with wipe tower Type 2 on a non-Bambu printer, to use this setting."));
+        // Orca: with a "Toolhead each lane feeds" list it flushes a toolhead's lane changes on the tower.
+        toggle_option("purge_in_prime_tower", (bSEMM || !configured_lane_feeds(*m_config).empty()) && supports_wipe_tower_2, -1,
+            _L("Enable single extruder multimaterial mode or set \"Toolhead each lane feeds\", with wipe tower Type 2 on a non-Bambu printer, to use this setting."));
 
         for (auto el : {"afc_swap_times", "afc_spool_check", "afc_sync_shelf", "afc_toolhead_check", "afc_keep_off_spots", "afc_unit_order"})
             toggle_line(el, m_config->opt_bool("afc_enabled"));
@@ -7504,7 +7516,7 @@ void TabPrinter::toggle_options()
         toggle_option("tool_change_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
         toggle_option("wait_for_temp_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
 
-        toggle_line("lane_toolhead_map", !bSEMM && extruders_count > 1, -1,
+        toggle_line("lane_feeds", !bSEMM && extruders_count > 1, -1,
                     _L("Use multiple extruders and disable single extruder multimaterial mode."));
     }
     if (m_active_page->title() == L("Extruder") && m_extruders_count > 0)

@@ -89,8 +89,8 @@ bool suggest(const Print& print, const MachineObject& obj, const std::vector<std
     const PrintConfig& config    = print.config();
     const size_t       heads     = config.nozzle_diameter.values.size();
     const size_t       filaments = config.filament_colour.values.size();
-    if (active_lane_toolhead_map(config).empty()) {
-        why = _L("A suggested layout needs a printer with several toolheads and a \"Toolhead for each lane\" list.");
+    if (configured_lane_feeds(config).empty()) {
+        why = _L("A suggested layout needs a printer with several toolheads and a \"Toolhead each lane feeds\" list.");
         return false;
     }
     // The print's own tool ordering, or with a wipe tower the tower's.

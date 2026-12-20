@@ -9,6 +9,7 @@
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/MachineTopology.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Utils.hpp"
@@ -906,10 +907,13 @@ bool MoonrakerPrinterAgent::fetch_lane_filament_info()
     return true;
 }
 
-std::vector<int> MoonrakerPrinterAgent::filament_slot_extruder_indices() const
+std::vector<MachineTopology::MaterialUnit> MoonrakerPrinterAgent::material_units() const
 {
     std::lock_guard<std::mutex> lock(lane_extruder_indices_mutex);
-    return lane_extruder_indices;
+    if (lane_extruder_indices.empty())
+        return {};
+    // AFC's lanes form one unit whose lanes go to different tools.
+    return {lane_fed_unit(lane_extruder_indices)};
 }
 
 std::string MoonrakerPrinterAgent::trim_and_upper(const std::string& input)

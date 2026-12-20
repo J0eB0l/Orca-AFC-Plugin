@@ -19,6 +19,7 @@
 #include "Flow.hpp"
 #include "Point.hpp"
 #include "PrintConfig.hpp"
+#include "MachineTopology.hpp"
 #include "Slicing.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleMeshSlicer.hpp"
@@ -28,6 +29,7 @@
 #include "GCode/WipeTower2.hpp"
 #include "GCode/ThumbnailData.hpp"
 #include "GCode/GCodeProcessor.hpp"
+#include "Machine.hpp"
 #include "MultiMaterialSegmentation.hpp"
 #include "AFCLayout.hpp"
 #include "BeltBrim.hpp"
@@ -42,6 +44,7 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <map>
 #include <math.h>
@@ -1211,13 +1214,13 @@ public:
     // one, and the prime of a lane loaded again into the nozzle that last printed it after its inlet took it out.
     static AFCLayout::Times     lane_change_volumes(const PrintConfig &config);
     // Orca: a filament whose lane is behind a filament switch prints on the other toolhead the switch reaches
-    // (the second toolhead its "Toolhead for each lane" entry lists) when that wastes less filament, or with
+    // (the second toolhead its "Toolhead each lane feeds" entry lists) when that wastes less filament, or with
     // filament_switch_save_time when the print is shorter for it. Not on a plate printed by object, whose
     // filaments keep the toolheads their lanes rest on.
     bool                        routes_switch_lanes() const;
     // Orca: the toolhead each filament slot's lane feeds in this print, once it is sliced: the one it rests on, or
     // the other toolhead of the lane's filament switch where the filament was sliced onto that one. Empty without
-    // an active "Toolhead for each lane" list.
+    // an active "Toolhead each lane feeds" list.
     std::vector<int>            lane_toolheads() const;
     // Orca: has_wipe_tower() only says the prime tower is enabled for a plate that may change filaments.
     // This says the plate prints a tower whatever slicing finds; when false, whether it does depends on
@@ -1273,7 +1276,7 @@ public:
     std::shared_ptr<MultiNozzleUtils::LayeredNozzleGroupResult> get_layered_nozzle_group_result() const { return m_layered_nozzle_group_result; }
 
     // True only when the project opts into the per-layer filament selector
-    // (enable_filament_dynamic_map) in auto-for-flush mode on a multi-extruder machine. Gates the
+    // (enable_filament_dynamic_map) in auto-for-flush mode on a Bambu two-extruder machine. Gates the
     // dynamic (per-layer) regroup branch in ToolOrdering::reorder_extruders_for_minimum_flush_volume,
     // the sequential (by-object) plan stitching in Print::process, and GCode's use of the cached
     // sequential plans. No profile sets the flag, so the static grouping path (byte-identical
@@ -1404,9 +1407,43 @@ public:
     Points first_layer_wipe_tower_corners(bool check_wipe_tower_existance=true) const;
 
     //SoftFever
-    bool &is_BBL_printer() { return m_isBBLPrinter; }
-    const bool is_BBL_printer() const { return m_isBBLPrinter; }
+    bool is_BBL_printer() const { return m_machine.is_bambu(); }
+    const Machine& machine() const { return m_machine; }
+    void set_machine(const Machine& machine) { m_machine = machine; }
     WipeTowerType wipe_tower_type() const { return is_BBL_printer() ? WipeTowerType::Type1 : m_config.wipe_tower_type.value; }
+    // The printer's multi-material hardware, built by apply() from the config and the reported capabilities. A reader
+    // keeps the pointer while it reads, because apply() swaps in a new topology when the hardware changes.
+    std::shared_ptr<const MachineTopology> topology() const { return std::atomic_load(&m_topology); }
+    // What a printer agent reports before slicing, or std::nullopt when nothing reports, as offline. Like
+    // set_extruder_filament_info(), the next apply() installs it.
+    void set_reported_capabilities(std::optional<ReportedCapabilities> reported)
+    {
+        m_pending_reported_capabilities = std::move(reported);
+        m_reported_capabilities_pending = true;
+    }
+    // Whether a printer agent reported the printer's capabilities.
+    bool reports_capabilities() const { return m_reports_capabilities.load(); }
+    // Whether the printer reports that it takes a filament_mapping when a print starts.
+    bool takes_filament_mapping() const { return m_takes_filament_mapping.load(); }
+    // Whether filament_map says which extruder prints each filament; if not, filament n prints on extruder n.
+    bool filament_map_assigns_tools() const { return Slic3r::filament_map_assigns_tools(*topology(), is_BBL_printer(), takes_filament_mapping()); }
+    // Whether a toolhead changes between filaments of its own, flushing with its flush volumes in the change G-code
+    // while the tower only primes. It does on a printer with several toolheads that takes a filament_mapping or whose
+    // lanes pick its tools.
+    bool flushes_per_toolhead() const
+    {
+        return (takes_filament_mapping() || topology()->lanes_pick_tools()) && !m_config.single_extruder_multi_material.value &&
+               topology()->tools.size() > 1;
+    }
+    // The diameter and flow type of the nozzle that prints a filament (1-based), with its diameter from
+    // nozzle_diameter_for_filament(), which the line widths use.
+    NozzleKind filament_nozzle(int filament_id) const
+    {
+        const bool assigns_tools = filament_map_assigns_tools();
+        NozzleKind kind          = Slic3r::filament_nozzle(*topology(), starting_filament_map(m_config), assigns_tools, filament_id);
+        kind.diameter            = nozzle_diameter_for_filament(m_config, filament_id, assigns_tools);
+        return kind;
+    }
     CalibMode& calib_mode() { return m_calib_params.mode; }
     const CalibMode calib_mode() const { return m_calib_params.mode; }
     void set_calib_params(const Calib_Params& params);
@@ -1572,8 +1609,7 @@ private:
     bool                                    m_same_shrinkage_compensations { false };
     Vec3d                                   m_shrinkage_compensation { Vec3d::Ones() };
     
-    //SoftFever
-    bool m_isBBLPrinter = false;
+    Machine m_machine;
 
     // Ordered collections of extrusion paths to build skirt loops and brim.
     ExtrusionEntityCollection               m_skirt;
@@ -1599,6 +1635,16 @@ private:
     // Payload handed to set_extruder_filament_info(), installed by Print::apply(). See the setter.
     std::vector<std::vector<DynamicPrintConfig>> m_pending_extruder_filament_info;
     bool                                       m_extruder_filament_info_pending { false };
+    std::shared_ptr<const MachineTopology>     m_topology { std::make_shared<const MachineTopology>() };
+    // Read and written by apply() only; the slicing reads the two flags after it.
+    std::optional<ReportedCapabilities>        m_reported_capabilities;
+    std::atomic<bool>                          m_reports_capabilities { false };
+    std::atomic<bool>                          m_takes_filament_mapping { false };
+    // What filament_map_assigns_tools() gave when process() last ran, which the objects are sliced with.
+    std::atomic<bool>                          m_map_assigns_tools_sliced { false };
+    // Payload handed to set_reported_capabilities(), installed by Print::apply().
+    std::optional<ReportedCapabilities>        m_pending_reported_capabilities;
+    bool                                       m_reported_capabilities_pending { false };
 
     // Logical (extruder, nozzle) grouping result, set by ToolOrdering during reorder.
     std::shared_ptr<MultiNozzleUtils::NozzleGroupResultBase> m_nozzle_group_result;

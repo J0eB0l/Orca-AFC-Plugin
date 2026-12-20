@@ -12,6 +12,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Utils.hpp"
 
+#include "libslic3r/Machine.hpp"
 #include "libslic3r/Model.hpp"
 #include "slic3r/GUI/Jobs/BoostThreadWorker.hpp"
 #include "slic3r/GUI/Jobs/PlaterWorker.hpp"
@@ -1709,7 +1710,7 @@ bool CalibUtils::process_and_store_3mf(Model *model, const DynamicPrintConfig &f
     DeviceManager       *dev_manager = wxGetApp().getDeviceManager();
     const MachineObject *machine     = dev_manager ? dev_manager->get_selected_machine() : nullptr;
     const bool agent_printer = machine && !machine->printer_agent_id.empty() && machine->printer_agent_id != BBL_PRINTER_AGENT_ID;
-    fff_print->is_BBL_printer() = !agent_printer || wxGetApp().preset_bundle->is_bbl_vendor();
+    fff_print->set_machine(Machine::from_bambu_flag(!agent_printer || wxGetApp().preset_bundle->is_bbl_vendor()));
 
     //StringObjectException warning;
     //auto err = print->validate(&warning);
@@ -1814,6 +1815,8 @@ bool CalibUtils::process_and_store_3mf(Model *model, const DynamicPrintConfig &f
 
     store_params.export_plate_idx = 0;
     store_params.thumbnail_data = thumbnails;
+    // The calibration print is sliced as a Bambu printer.
+    store_params.machine = Machine::from_bambu_flag(true);
 
 
     store_params.strategy = SaveStrategy::Silence | SaveStrategy::WithGcode | SaveStrategy::SplitModel | SaveStrategy::SkipModel;
