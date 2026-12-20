@@ -6813,8 +6813,10 @@ void Sidebar::update_lane_feeds_from_printer()
     if (reported.empty())
         return;
 
-    const std::string current = boost::algorithm::trim_copy(printer_config.opt_string("lane_feeds"));
-    if (parse_lane_feed_choices(current, toolhead_count) == parse_lane_feed_choices(reported, toolhead_count))
+    const std::vector<std::vector<int>> reported_choices = parse_lane_feed_choices(reported, toolhead_count);
+    const std::string                   current          = boost::algorithm::trim_copy(printer_config.opt_string("lane_feeds"));
+    const std::vector<std::vector<int>> current_choices  = parse_lane_feed_choices(current, toolhead_count);
+    if (current_choices == reported_choices)
         return;
 
     // A printer with one slot per toolhead needs no list, unless a filament switch can move a slot.
@@ -6826,14 +6828,32 @@ void Sidebar::update_lane_feeds_from_printer()
     if (current.empty() && wanted.empty())
         return;
 
-    // The printer knows where its lanes go, so its list replaces the one in the printer settings.
+    // Orca: a switch lane listing the same two toolheads in the other order has only moved to its other outlet,
+    // which the printer knows best, so that alone is no reason to ask.
+    const auto same_toolheads = [](std::vector<int> a, std::vector<int> b) {
+        std::sort(a.begin(), a.end());
+        std::sort(b.begin(), b.end());
+        return a == b;
+    };
+    const bool switch_moved_only = !wanted.empty() && current_choices.size() == reported_choices.size() &&
+                                   std::equal(current_choices.begin(), current_choices.end(), reported_choices.begin(), same_toolheads);
+    if (!current.empty() && !switch_moved_only) {
+        const wxString printer_list = wanted.empty() ? _L("no shared toolhead") : from_u8(wanted);
+        MessageDialog  dlg(this,
+            format_wxstr(_L("The printer reports a different toolhead for some lanes.\nPrinter: %1%\nPrinter settings: %2%\n"
+                            "Use the list from the printer?"), printer_list, from_u8(current)),
+            _L("Toolhead each lane feeds"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        if (dlg.ShowModal() != wxID_YES)
+            return;
+    }
+
     printer_config.set_key_value("lane_feeds", new ConfigOptionString(wanted));
     printer_tab->load_config(printer_config);
     show_SEMM_buttons();
     // Print settings shown only for a shared toolhead follow the new list.
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
 
-    if (!wanted.empty())
+    if (current.empty())
         p->plater->get_notification_manager()->push_notification(
             into_u8(format_wxstr(_L("Toolhead each lane feeds was read from the printer: %1%"), from_u8(wanted))));
 }
