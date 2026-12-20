@@ -58,8 +58,6 @@ class AmsTest(unittest.TestCase):
         snap = Snapshot(present=True, lanes=[loaded("lane1", 0, extruder_index=0), loaded("lane2", 1, extruder_index=0),
                                              loaded("lane3", 2, extruder_index=1), loaded("lane5", 4)])
         # T3 has no lane and lane5 names no extruder.
-        self.assertEqual(trays.slot_extruder_indices(snap), [0, 0, 1, -1, -1])
-        self.assertEqual(trays.slot_extruder_indices(Snapshot(present=True)), [])
         self.assertEqual(trays.slot_extruder_choices(snap), [[0], [0], [1], [], []])
         self.assertEqual(trays.slot_extruder_choices(Snapshot(present=True)), [])
 
@@ -286,11 +284,6 @@ def switch_snapshot():
 
 
 class SwitchTest(unittest.TestCase):
-    def test_lanes_a_switch_moves_have_no_fixed_toolhead(self):
-        indices = trays.slot_extruder_indices(switch_snapshot())
-        self.assertEqual(len(indices), 13)
-        self.assertEqual({indices[t] for t in (4, 5, 8, 9, 12)}, {-1})
-
     def test_a_lane_a_switch_moves_lists_both_toolheads_its_own_first(self):
         choices = trays.slot_extruder_choices(switch_snapshot())
         self.assertEqual(len(choices), 13)

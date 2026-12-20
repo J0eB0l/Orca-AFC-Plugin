@@ -447,22 +447,10 @@ def lanes_json(snapshot: Snapshot, shown: Layout) -> list:
     return out
 
 
-def slot_extruder_indices(snapshot: Snapshot) -> list:
-    """The toolhead (0-based) each T number feeds, from T0 to the highest one
-    a lane maps, for OrcaSlicer's "Toolhead for each lane". -1 for a T number
-    no lane maps, a lane AFC names no extruder for, and a lane a filament
-    switch can move, which OrcaSlicer then leaves the setting alone for."""
-    by_tray = lanes_by_tray(snapshot)
-    if not by_tray:
-        return []
-    return [by_tray[tool].extruder_index if tool in by_tray and not switch_toolheads(snapshot, by_tray[tool]) else -1
-            for tool in range(max(by_tray) + 1)]
-
-
 def slot_extruder_choices(snapshot: Snapshot) -> list:
     """Every toolhead (0-based) each T number can feed, from T0 to the highest
-    one a lane maps, the one it rests on first, for OrcaSlicer's "Toolhead for
-    each lane": both of a filament switch's toolheads for a lane the switch can
+    one a lane maps, the one it rests on first, for OrcaSlicer's "Toolhead
+    each lane feeds": both of a filament switch's toolheads for a lane the switch can
     move, the one straight across from its inlet first. [] for a T number no
     lane maps and a lane AFC names no extruder for."""
     by_tray = lanes_by_tray(snapshot)

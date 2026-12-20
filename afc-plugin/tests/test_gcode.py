@@ -27,8 +27,8 @@ def config_block(flavor="klipper", semm="0", flush=FLUSH_ONE, nozzles="0.4", ada
             "; CONFIG_BLOCK_END\n") % (adaptive, diameters, ",".join(str(v) for v in flush), flavor, nozzles, semm, extra)
 
 
-# "Purge in prime tower" with a "Toolhead for each lane" list, sliced with filaments 0 and 1 on toolhead 0.
-TOWER = ("; enable_prime_tower = 1\n; purge_in_prime_tower = 1\n; lane_toolhead_map = 1,1\n"
+# "Purge in prime tower" with a "Toolhead each lane feeds" list, sliced with filaments 0 and 1 on toolhead 0.
+TOWER = ("; enable_prime_tower = 1\n; purge_in_prime_tower = 1\n; lane_feeds = 1,1\n"
          "; wipe_tower_type = type2\n; filament_toolhead = 0,0,1\n")
 
 
@@ -70,7 +70,7 @@ class ConfigTest(unittest.TestCase):
         settings = g.FileSettings.from_config(g.read_config_block(config_block(extra=TOWER)))
         self.assertTrue(settings.tower_flushes)
         self.assertEqual(settings.sliced_toolheads, [0, 0, 1])
-        for off in ("; purge_in_prime_tower = 0\n", "; lane_toolhead_map = \n",
+        for off in ("; purge_in_prime_tower = 0\n", "; lane_feeds = \n",
                     "; enable_prime_tower = 0\n", "; wipe_tower_type = type1\n"):
             # A later key in the block wins, as it would on reading the block.
             settings = g.FileSettings.from_config(g.read_config_block(config_block(extra=TOWER + off)))

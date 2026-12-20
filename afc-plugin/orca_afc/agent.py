@@ -2643,14 +2643,9 @@ else:
             printer = self._find(str(dev_id or ""))
             return printer.client.url if printer is not None and printer.dev_id == dev_id else ""
 
-        def filament_slot_extruder_indices(self):
-            # OrcaSlicer asks on its UI thread as a filament sync starts: answered from the last read.
-            printer = self._current()
-            snapshot = printer.snapshot if printer is not None else None
-            return trays.slot_extruder_indices(snapshot) if snapshot is not None else []
-
         def filament_slot_extruder_choices(self):
-            # The same, with both toolheads of a lane a filament switch can move (AFC build of OrcaSlicer).
+            # OrcaSlicer asks on its UI thread as a filament sync starts, for "Toolhead each lane feeds":
+            # answered from the last read, with both toolheads of a lane a filament switch can move.
             printer = self._current()
             snapshot = printer.snapshot if printer is not None else None
             return trays.slot_extruder_choices(snapshot) if snapshot is not None else []

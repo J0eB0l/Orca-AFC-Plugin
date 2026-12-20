@@ -45,7 +45,7 @@ Klipper file to AFC:
   flush volume table (the prime tower only primes when "single extruder
   multi-material" is off). The first lane a toolhead loads and a switch to a
   toolhead that already holds its filament get none. In the AFC build of
-  OrcaSlicer, with "Purge in prime tower" on and a "Toolhead for each lane" list,
+  OrcaSlicer, with "Purge in prime tower" on and a "Toolhead each lane feeds" list,
   the prime tower flushes the lane changes of its own tool changes instead,
   from the toolhead each tray reported at filament sync, and those get no
   `PURGE_LENGTH` unless the print dialog's mapping changed them. A Snapmaker U1
