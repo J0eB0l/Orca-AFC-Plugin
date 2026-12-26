@@ -2240,6 +2240,8 @@ static std::string agent_device_image(const std::string& icon)
         return "afc_bridgebox_display";
     if (icon == "boxturtle")
         return "afc_boxturtle";
+    if (icon == "bmcu")
+        return "afc_bmcu";
     if (icon == "ams_ht")
         return "monitor_upgrade_n3s";
     if (icon == "ams_lite")
