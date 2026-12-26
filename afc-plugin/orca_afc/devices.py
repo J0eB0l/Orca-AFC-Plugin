@@ -375,7 +375,8 @@ def _ams_row(unit, own: dict, info, firmware: dict, result: dict, running: bool,
     has for it, and how the updater's last run on it went."""
     lite = info is None
     model = "AMS Lite" if lite else str(info.get("model") or "AMS")
-    row = _row("ams:" + unit.name, "ams", "ams_lite" if lite else "ams_ht" if "HT" in model else "ams", unit.name)
+    icon = "ams_lite" if lite else "bmcu" if model == "BMCU" else "ams_ht" if "HT" in model else "ams"
+    row = _row("ams:" + unit.name, "ams", icon, unit.name)
     choices = [c for c in (info or {}).get("choices") or () if isinstance(c, dict) and c.get("version")]
     newest = choices[0] if choices else {}
     row.update(model=model, version=str((info or {}).get("version") or own.get("fw_version") or ""),

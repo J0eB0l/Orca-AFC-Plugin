@@ -691,7 +691,7 @@
   }
 
   function devIcon(name) {
-    return { ams: 'ams', ams_ht: 'amsht', ams_lite: 'ams', boxturtle: 'boxturtle' }[name] || 'afc';
+    return { ams: 'ams', ams_ht: 'amsht', ams_lite: 'ams', bmcu: 'ams', boxturtle: 'boxturtle' }[name] || 'afc';
   }
 
   function updatesBody() {

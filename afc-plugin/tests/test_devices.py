@@ -338,6 +338,15 @@ class RowsTest(unittest.TestCase):
         self.assertEqual((lite["icon"], lite["model"], lite["version"]), ("ams_lite", "AMS Lite", "00.01.02.03"))
         self.assertFalse(lite["updatable"])
 
+    def test_a_bmcu_shows_its_own_picture(self):
+        status = printer_status()
+        units = dict(status[devices.FIRMWARE]["units"])
+        units["Bambu_AMS_1"] = {"model": "BMCU", "version": "11.00.00.06", "choices": []}
+        status[devices.FIRMWARE] = firmware(units=units)
+        bmcu = rows(status, found=[])[1]
+        self.assertEqual((bmcu["icon"], bmcu["model"], bmcu["version"]), ("bmcu", "BMCU", "11.00.00.06"))
+        self.assertFalse(bmcu["updatable"])
+
     def test_a_pool_spare_section_is_left_out(self):
         # A spare section holds no unit until one is claimed, so the AMS updater does not list it.
         snap = snapshot(("Bambu_AMS_1", "BambuAMS"), ("Bambu_Spare_1", "BambuAMS"))
