@@ -60,6 +60,7 @@
 #include "IMEXZones.hpp"
 #include "Print.hpp"
 #include "AFCLayout.hpp"
+#include "Memory.hpp"
 #include "BoundingBox.hpp"
 #include "Brim.hpp"
 #include "ClipperUtils.hpp"
@@ -80,6 +81,7 @@
 #include "BeltTransform.hpp"
 #include "GCode/WipeTower.hpp"
 #include "GCode/WipeTower2.hpp"
+#include "GCode/PurgeTower.hpp"
 #include "GCode/WipeTowerEstimate.hpp"
 #include "Utils.hpp"
 #include "PrintConfig.hpp"
@@ -282,7 +284,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
         "gcode_remap_z",
         // Machine-frame transform (derived from belt tilt; only affects G-code output).
         "belt_frame_tilt_decouple", "belt_frame_tilt_angle",
-        // Only inflates the GUI bed volume, like printable_area.
+        // Only opens an edge of the bed containment checks, which include the G-code bed check, like printable_area.
         "belt_printer_infinite_y",
         //BBS
         "additional_cooling_fan_speed",
@@ -412,6 +414,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
         "gcode_label_objects", 
         "exclude_object",
         "exclude_object_tolerance",
+        "gcode_overhangs",
         "support_material_interface_fan_speed",
         "internal_bridge_fan_speed", // ORCA: Add support for separate internal bridge fan speed control
         "ironing_fan_speed",
@@ -566,6 +569,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
             || opt_key == "prime_tower_brim_width"
             || opt_key == "wipe_tower_type"
             || opt_key == "prime_tower_skip_points"
+            || opt_key == "prime_tower_line_width"
+            || opt_key == "prime_tower_feedrate_factor"
+            || opt_key == "prime_tower_line_ironing"
+            || opt_key == "filament_prime_tower_speed_factor_curve"
             || opt_key == "prime_tower_flat_ironing"
             || opt_key == "enable_tower_interface_features"
             || opt_key == "first_layer_print_sequence"
@@ -635,6 +642,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver &new_c
                 || opt_key == "filament_change_length"
                 || opt_key == "independent_support_layer_height") {
             steps.emplace_back(psWipeTower);
+            // Orca: it decides whether the raft gap is rounded, which moves the objects above a raft.
+            if (opt_key == "independent_support_layer_height")
+                osteps.emplace_back(posSlice);
             // Soluble support interface / non-soluble base interface produces non-soluble interface layers below soluble interface layers.
             // Thus switching between soluble / non-soluble interface layer material may require recalculation of supports.
             //FIXME Killing supports on any change of "filament_soluble" is rough. We should check for each object whether that is necessary.
@@ -1659,7 +1669,7 @@ void Print::validate_compacted_wipe_tower_clearance() const
     const Vec2d              wt_translate(m_config.wipe_tower_x.get_at(m_plate_index) + m_origin(0),
                                           m_config.wipe_tower_y.get_at(m_plate_index) + m_origin(1));
     const Vec2d              rib_off        = m_wipe_tower_data.rib_offset.cast<double>();
-    const bool               rib_off_rotates = this->wipe_tower_type() == WipeTowerType::Type2;
+    const bool               rib_off_rotates = this->purge_tower().offsets_ribs_before_rotating();
     auto to_bed = [&wt_rot, &wt_translate, &rib_off, rib_off_rotates](const Vec2d &pt) {
         return rib_off_rotates ? Vec2d(wt_rot * (pt + rib_off) + wt_translate) : Vec2d(wt_rot * pt + wt_translate + rib_off);
     };
@@ -1842,8 +1852,12 @@ static StringObjectException layered_print_cleareance_valid(const Print &print, 
         tower_polys_estimated = offset(base, float(scale_(brim_width)));
     }
     // Object proximity stays a body-only warning: brim near-misses would newly warn on
-    // many setups that print fine.
-    if (!intersection(convex_hulls_other, convex_hulls_temp).empty()) {
+    // many setups that print fine. The side scrape takes the nozzle outside the tower wall, so the
+    // body grows by that margin here.
+    const double side_scrape_margin = prime_tower_side_scrape_margin(config);
+    const Polygons tower_polys_scraped = side_scrape_margin > 0. ? offset(convex_hulls_temp, float(scale_(side_scrape_margin))) :
+                                                                   convex_hulls_temp;
+    if (!intersection(convex_hulls_other, tower_polys_scraped).empty()) {
         if (warning) {
             warning->string += L("Prime tower is too close to others, and collisions may be caused.\n");
         }
@@ -2259,16 +2273,21 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
     if (extruders.empty())
         return { L("No extrusions under current settings.") };
 
-    // Toolhead (1-based) of each filament, when the printer lists the toolhead each lane feeds.
-    const std::vector<int> filament_toolheads = configured_lane_feeds(m_config);
-    if (filament_toolheads.empty() && nozzles > 1 && !m_config.single_extruder_multi_material.value &&
-        m_config.lane_feeds.value.find_first_not_of(" \t\r\n") != std::string::npos) {
-        StringObjectException err;
-        // TRN %1% is the number of toolheads.
-        err.string  = Slic3r::format(L("\"Toolhead each lane feeds\" must be a list of toolhead numbers from 1 to %1%, separated by commas. "
-                                       "A lane behind a filament switch lists its two toolheads separated by |."), nozzles);
-        err.opt_key = "lane_feeds";
-        return err;
+    // A lane_feeds list that does not parse gives the topology no unit, so it is an error.
+    const std::string &lane_feeds_text = m_config.lane_feeds.value;
+    if (reads_lane_feeds(m_config, m_reported_capabilities ? &*m_reported_capabilities : nullptr) &&
+        lane_feeds_text.find_first_not_of(" \t\r\n") != std::string::npos) {
+        if (parse_lane_feed_list(lane_feeds_text, this->topology()->tool_positions()).empty()) {
+            StringObjectException err;
+            // TRN %1% is the number of toolheads and %2% is the largest number of entries. 1:2 is an example of a toolhead
+            // and a position on it, not a placeholder.
+            err.string  = Slic3r::format(L("\"Toolhead each lane feeds\" must be a comma-separated list with one entry per lane. "
+                                           "Each entry is a toolhead number from 1 to %1%. An entry for a toolhead that holds several nozzles can add a colon "
+                                           "and a position on that toolhead, such as 1:2. A lane behind a filament switch lists its two toolheads separated by |. The number of entries cannot be more than %2%."),
+                                         nozzles, MAXIMUM_EXTRUDER_NUMBER);
+            err.opt_key = "lane_feeds";
+            return err;
+        }
     }
 
     // extruders includes the wipe tower. Add plate tool changes that match ToolOrdering's mode,
@@ -2294,7 +2313,9 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         return expand_mixed_filaments(used, m_config.filament_is_mixed.values, m_config.filament_mixed_components.values);
     };
 
-    const size_t tool_count = nozzles;
+    // Toolhead (1-based) of each filament, when the printer lists the toolhead each lane feeds.
+    const std::vector<int> filament_toolheads = configured_lane_feeds(m_config);
+    const size_t           tool_count         = nozzles;
     if (!filament_toolheads.empty()) {
         std::vector<int> used_filaments_per_toolhead(tool_count, 0);
         for (unsigned int slot : used_filaments()) {
@@ -3341,6 +3362,16 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         if (!motion_warning.string.empty())
             add_warning(motion_warning);
     }
+    for (const PrintObject *object : m_objects)
+        for (size_t region_id = 0; region_id < object->num_printing_regions(); ++ region_id) {
+            const PrintRegionConfig &config = object->printing_region(region_id).config();
+            if (config.counterbore_hole_bridging == chbBridges && (config.bridge_pattern == ipContourConcentric || config.bridge_pattern == ipSpiralInset)) {
+                warn(L("Partially bridged counterbore holes do not print well with the Contour Concentric and Spiral Inset external bridge patterns in most cases: "
+                       "the loops run along the open side of each strip and leave small gaps. Auto, Rectilinear or One-way Rectilinear suit them better."),
+                     "bridge_pattern", object);
+                break;
+            }
+        }
     if (!this->has_same_shrinkage_compensations())
         warn(L("Filament shrinkage will not be used because filament shrinkage for the used filaments does not match."));
     return {};
@@ -3846,6 +3877,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             }, [](PrintObject *obj) {
                 if (obj->set_started(posSlice)) obj->set_done(posSlice);   // shared/duplicate — no hook
             });
+        trim_process_memory();
         for_each_object_step(needs_slicing, [&](PrintObject *obj) {
                 const bool was_done = obj->is_step_done(posPerimeters);
                 obj->make_perimeters();   // slice() inside is a no-op: posSlice already DONE
@@ -3861,6 +3893,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posEstimateCurledExtrusions))
                     obj->set_done(posEstimateCurledExtrusions);
             });
+        trim_process_memory();
         for_each_object_step(needs_slicing, [&](PrintObject *obj) {
                 // split prepare_infill (fill-surface prep) from infill (make_fills) so a
                 // plugin can mutate fill surfaces at the PrepareInfill seam and have make_fills
@@ -3900,6 +3933,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                     obj->set_done(posContouring);
             }
         }
+        trim_process_memory();
 
         // SlicingPipeline: support runs in the parallel block below; the hook must fire in a
         // sequential loop afterward. Snapshot per-object done-state just before the parallel_for.
@@ -3942,6 +3976,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posDetectOverhangsForLift))
                     obj->set_done(posDetectOverhangsForLift);
             });
+        trim_process_memory();
     }
     else {
         for (PrintObject *obj : m_objects) {
@@ -4301,6 +4336,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         this->finalize_first_layer_convex_hull();
         this->set_done(psSkirtBrim);
         if (m_pipeline_plugin_active) run_pipeline_hook(SlicingPipelineStepPlugin::psSkirtBrim, nullptr);
+        trim_process_memory();
 
         if (time_cost_with_cache) {
             end_time = (long long)Slic3r::Utils::get_current_time_utc();
@@ -4357,6 +4393,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     }
 
     BOOST_LOG_TRIVIAL(info) << "Slicing process finished." << log_memory_info();
+    trim_process_memory();
 
     {
         LifecycleEventContext ctx;
@@ -4882,7 +4919,7 @@ Points Print::first_layer_wipe_tower_corners(bool check_wipe_tower_existance) co
 
         // Now the stabilization cone, which only a Type2 tower with a cone wall prints.
         Vec2d center = (pts[0] + pts[2])/2.;
-        const bool   has_cone   = wipe_tower_type() == WipeTowerType::Type2 && m_config.wipe_tower_wall_type.value == WipeTowerWallType::wtwCone;
+        const bool   has_cone   = purge_tower().supports_cone_wall() && m_config.wipe_tower_wall_type.value == WipeTowerWallType::wtwCone;
         const double cone_angle = has_cone ? m_config.wipe_tower_cone_angle.value : 0.;
         const auto [cone_R, cone_x_scale] = WipeTower2::get_wipe_tower_cone_base(m_config.prime_tower_width, m_wipe_tower_data.height, m_wipe_tower_data.depth, cone_angle);
         double r = cone_R + m_wipe_tower_data.brim_width;
@@ -5326,11 +5363,16 @@ std::vector<std::set<int>> Print::get_physical_unprintable_filaments(const std::
     // grouping may only move it to a tool with a nozzle of that diameter.
     const std::shared_ptr<const MachineTopology> topology = this->topology();
     const bool assigns_tools  = this->filament_map_assigns_tools();
-    const bool keeps_diameter = assigns_tools && !topology->nozzles.empty();
-    auto tool_has_diameter = [&topology](int tool, double diameter) {
-        return std::any_of(topology->nozzles.begin(), topology->nozzles.end(), [tool, diameter](const MachineTopology::Nozzle &nozzle) {
-            return nozzle.tool == tool && is_approx(nozzle.diameter, diameter);
-        });
+    const bool keeps_diameter = assigns_tools;
+    auto tool_has_diameter = [&](int tool, double diameter) {
+        bool listed = false;
+        for (const MachineTopology::Nozzle &nozzle : topology->nozzles)
+            if (nozzle.tool == tool && nozzle.installed) {
+                if (is_approx(nozzle.diameter, diameter))
+                    return true;
+                listed = true;
+            }
+        return !listed && is_approx(m_config.nozzle_diameter.get_at(tool), diameter);
     };
 
     // The tools the objects' positions bar each filament from, which the grouping adds to these limits.
@@ -5388,18 +5430,24 @@ std::vector<std::set<int>> Print::get_physical_unprintable_filaments(const std::
 
 std::map<int, std::set<NozzleVolumeType>> Print::get_filament_unprintable_flow(const std::vector<unsigned int> &used_filaments) const
 {
+    return filament_unprintable_flow(m_ori_full_print_config, m_config.printer_extruder_variant.values, used_filaments);
+}
+
+std::map<int, std::set<NozzleVolumeType>> filament_unprintable_flow(const ConfigBase                &full_config,
+                                                                    const std::vector<std::string> &extruder_variant_list,
+                                                                    const std::vector<unsigned int> &used_filaments)
+{
     std::map<int, std::set<NozzleVolumeType>> ret;
-    std::vector<std::string> extruder_variant_list = m_config.printer_extruder_variant.values;
     // A filament that declares no extruder variants carries no flow restriction.
-    const ConfigOptionStrings *filament_variant_opt = m_ori_full_print_config.option<ConfigOptionStrings>("filament_extruder_variant");
+    const ConfigOptionStrings *filament_variant_opt = full_config.option<ConfigOptionStrings>("filament_extruder_variant");
     if (filament_variant_opt == nullptr)
         return ret;
     std::vector<std::string> filament_variant_list = filament_variant_opt->values;
     std::vector<int> filament_self_index;
-    if (!m_ori_full_print_config.has("filament_self_index"))
+    if (!full_config.has("filament_self_index"))
         filament_self_index.resize(filament_variant_list.size(), 1);
     else
-        filament_self_index = m_ori_full_print_config.option<ConfigOptionInts>("filament_self_index")->values;
+        filament_self_index = full_config.option<ConfigOptionInts>("filament_self_index")->values;
     std::unordered_set<int> used_fils_set(used_filaments.begin(), used_filaments.end());
 
     std::unordered_map<int, std::set<NozzleVolumeType>> filament_variant_map;
@@ -5485,6 +5533,9 @@ void Print::set_nozzle_group_result(std::shared_ptr<MultiNozzleUtils::NozzleGrou
 {
     m_nozzle_group_result         = std::move(result);
     m_layered_nozzle_group_result = std::dynamic_pointer_cast<MultiNozzleUtils::LayeredNozzleGroupResult>(m_nozzle_group_result);
+    // H3C: every rack hotend is its own extruder for flushing and the prime tower.
+    if (m_layered_nozzle_group_result)
+        m_layered_nozzle_group_result->set_handle_nozzle_as_extruder(m_config.handle_hotend_as_extruder.value);
     ++m_config_index_generation;
 }
 
@@ -5688,36 +5739,6 @@ bool Print::enable_timelapse_print() const
 }
 
 
-// Orca: which filament each toolhead holds on a multi-toolhead printer fed by a filament switcher,
-// from the toolhead each filament slot's lane rests on (switcher_lanes(), -1 = not known).
-namespace {
-class ToolheadLoads
-{
-public:
-    explicit ToolheadLoads(std::vector<int> toolheads) : m_toolheads(std::move(toolheads)) {}
-
-    // Records a change to `filament` and returns the filament its toolhead held before when that is a lane
-    // change, else -1: a switch to a toolhead that already holds it, the toolhead's first use in the print
-    // (what it holds then is not known), or a filament with no known toolhead. A lane that filament_switch_by_layer
-    // moves loads into its toolhead on the layer (layer_toolheads, LayerTools::switch_toolheads); the toolhead it
-    // leaves keeps it as what it held, which its nozzle still has to flush.
-    int change_to(unsigned int filament, const std::vector<int> &layer_toolheads = {})
-    {
-        if (filament >= m_toolheads.size() || m_toolheads[filament] < 0)
-            return -1;
-        const int toolhead = filament < layer_toolheads.size() && layer_toolheads[filament] >= 0 ? layer_toolheads[filament] : m_toolheads[filament];
-        const auto [held, first_use] = m_held.try_emplace(toolhead, int(filament));
-        const int before             = first_use ? -1 : held->second;
-        held->second                 = int(filament);
-        return before != int(filament) ? before : -1;
-    }
-
-private:
-    std::vector<int>   m_toolheads;
-    std::map<int, int> m_held; // toolhead -> the filament it holds
-};
-} // namespace
-
 // Orca: a Snapmaker U1 forms a tip on the filament it unloads instead of cutting it, so little of the old
 // filament is left in the nozzle and a lane change needs about a fifth of the flushing volume matrix, which
 // is made for a printer that cuts. The AFC plugin scales its lane-change PURGE_LENGTH the same way.
@@ -5792,17 +5813,16 @@ std::vector<int> Print::lane_toolheads() const
     return toolheads;
 }
 
+const PurgeTower &Print::purge_tower() const { return Slic3r::purge_tower(this->wipe_tower_type()); }
+
 void Print::_make_wipe_tower()
 {
     m_wipe_tower_data.clear();
 
-    // BBS
-    const unsigned int number_of_extruders = (unsigned int)(m_config.filament_colour.values.size());
-
-    const bool is_wipe_tower_type2 = this->wipe_tower_type() == WipeTowerType::Type2;
+    const PurgeTower &tower = this->purge_tower();
     // Let the ToolOrdering class know there will be initial priming extrusions at the start of the print.
-    m_wipe_tower_data.tool_ordering = ToolOrdering(*this, (unsigned int) -1, is_wipe_tower_type2);
-    m_wipe_tower_data.tool_ordering.sort_and_build_data(*this, (unsigned int)-1, is_wipe_tower_type2);
+    m_wipe_tower_data.tool_ordering = ToolOrdering(*this, (unsigned int) -1, tower.primes_every_extruder());
+    m_wipe_tower_data.tool_ordering.sort_and_build_data(*this, (unsigned int)-1, tower.primes_every_extruder());
 
     if (!m_wipe_tower_data.tool_ordering.has_wipe_tower())
         // Don't generate any wipe tower.
@@ -5849,372 +5869,7 @@ void Print::_make_wipe_tower()
     }
     this->throw_if_canceled();
 
-    if (!is_wipe_tower_type2) {
-        // in BBL machine, wipe tower is only use to prime extruder. So just use a global wipe volume.
-        WipeTower wipe_tower(m_config, m_plate_index, m_origin, m_wipe_tower_data.tool_ordering.first_extruder(),
-                             m_wipe_tower_data.tool_ordering.empty() ? 0.f : m_wipe_tower_data.tool_ordering.back().print_z, m_wipe_tower_data.tool_ordering.all_extruders(),
-                             is_BBL_printer());
-        // Orca: the tower's first-layer flow follows the user's first-layer flow ratio (BBS reads
-        // its initial_layer_flow_ratio here — STUDIO-14254; first_layer_flow_ratio is Orca's analog,
-        // default 1.0 in both). Honor the set_other_flow_ratios gate that governs the option
-        // everywhere else.
-        wipe_tower.set_first_layer_flow_ratio(m_default_object_config.set_other_flow_ratios
-                                                  ? float(m_default_region_config.first_layer_flow_ratio)
-                                                  : 1.f);
-        wipe_tower.set_has_tpu_filament(this->has_tpu_filament());
-        // Per-layer filament->nozzle grouping. sort_and_build_data() above publishes it on the Print
-        // for by-layer prints; by-object prints publish only later (psSkirtBrim), so fall back to the
-        // ToolOrdering's own copy there. set_extruder() below dereferences it, so it must be set first.
-        auto print_group_result = get_layered_nozzle_group_result();
-        const MultiNozzleUtils::LayeredNozzleGroupResult &nozzle_group_result =
-            print_group_result ? *print_group_result : m_wipe_tower_data.tool_ordering.get_layered_nozzle_group_result();
-        wipe_tower.set_nozzle_group_result(nozzle_group_result);
-        {
-            // Orca: acceleration options are object-scope (PrintConfig members in BBS), so resolve
-            // the per-variant columns here; initial_layer_travel_acceleration is FloatOrPercent
-            // over travel_acceleration and needs the full config to resolve.
-            std::vector<double> first_layer_travel_accels;
-            for (size_t i = 0; i < m_config.initial_layer_travel_acceleration.values.size(); ++i)
-                first_layer_travel_accels.emplace_back(m_full_print_config.get_abs_value_at("initial_layer_travel_acceleration", i));
-            wipe_tower.set_accelerations(m_default_object_config.default_acceleration.values,
-                                         m_default_object_config.initial_layer_acceleration.values,
-                                         m_default_object_config.travel_acceleration.values,
-                                         first_layer_travel_accels);
-        }
-        // Feed the has_filament_switcher device flag (develop-only dynamic key, read defensively from
-        // the full config — no shipping profile sets it) and the shared printable bed used by the PETG
-        // pre-extrusion offset clamp. Both are inert unless has_filament_switcher is set.
-        {
-            const ConfigOptionBool* hfs = m_full_print_config.option<ConfigOptionBool>("has_filament_switcher");
-            wipe_tower.set_has_filament_switcher(hfs && hfs->value);
-        }
-        wipe_tower.set_shared_print_bed(this->get_extruder_shared_printable_polygon());
-        // Set the extruder & material properties at the wipe tower object.
-        for (size_t i = 0; i < number_of_extruders; ++i)
-            wipe_tower.set_extruder(i, m_config);
-
-        // BBS: remove priming logic
-        // m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
-        //    wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
-
-        std::set<int> used_filament_ids;
-
-        // Lets go through the wipe tower layers and determine pairs of extruder changes for each
-        // to pass to wipe_tower (so that it can use it for planning the layout of the tower)
-        {
-        // Get wiping matrix to get number of extruders and convert vector<double> to vector<float>:
-        bool               is_mutli_extruder = m_config.nozzle_diameter.values.size() > 1;
-        size_t nozzle_nums = m_config.nozzle_diameter.values.size();
-        using FlushMatrix = std::vector<std::vector<float>>;
-        std::vector<FlushMatrix> multi_extruder_flush;
-        for (size_t nozzle_id = 0; nozzle_id < nozzle_nums; ++nozzle_id) {
-            std::vector<float> flush_matrix(cast<float>(get_flush_volumes_matrix(m_config.flush_volumes_matrix.values, nozzle_id, nozzle_nums)));
-            std::vector<std::vector<float>> wipe_volumes;
-            for (unsigned int i = 0; i < number_of_extruders; ++i)
-                wipe_volumes.push_back(std::vector<float>(flush_matrix.begin() + i * number_of_extruders, flush_matrix.begin() + (i + 1) * number_of_extruders));
-
-            multi_extruder_flush.emplace_back(wipe_volumes);
-        }
-
-        // Per-carousel-slot purge tracking via NozzleStatusRecorder (BBS pattern); the layered
-        // group result set on the tower above resolves each filament to its nozzle slot per layer.
-        MultiNozzleUtils::NozzleStatusRecorder nozzle_recorder;
-
-        std::vector<int>filament_maps = get_filament_maps();
-        int layer_idx = -1;
-
-        unsigned int current_filament_id = m_wipe_tower_data.tool_ordering.first_extruder();
-        // Initialize NozzleStatusRecorder with the first filament's carousel slot
-        {
-            auto nozzle = nozzle_group_result.get_nozzle_for_filament(current_filament_id, layer_idx);
-            if (nozzle)
-                nozzle_recorder.set_nozzle_status(nozzle->group_id, current_filament_id, nozzle->extruder_id);
-        }
-
-        for (auto& layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
-            ++layer_idx;
-
-            if (!layer_tools.has_wipe_tower) continue;
-            bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
-            wipe_tower.plan_toolchange((float)layer_tools.wipe_tower_print_z, (float)layer_tools.wipe_tower_layer_height, current_filament_id, current_filament_id);
-
-            used_filament_ids.insert(layer_tools.extruders.begin(), layer_tools.extruders.end());
-
-            for (const auto filament_id : layer_tools.extruders) {
-                if (filament_id == current_filament_id)
-                    continue;
-
-                float volume_to_purge = 0;
-
-                // Per-carousel-slot purge tracking via NozzleStatusRecorder
-                {
-                    auto nozzle_info = nozzle_group_result.get_nozzle_for_filament(filament_id, layer_idx);
-                    if (nozzle_info) {
-                        int extruder_id = nozzle_info->extruder_id;
-                        int nozzle_id   = nozzle_info->group_id;
-                        int prev_nozzle_filament = nozzle_recorder.get_filament_in_nozzle(nozzle_id);
-
-                        if (!nozzle_recorder.is_nozzle_empty(nozzle_id) &&
-                            static_cast<int>(filament_id) != prev_nozzle_filament) {
-                            volume_to_purge = multi_extruder_flush[extruder_id][prev_nozzle_filament][filament_id];
-                            // Fast purge mode uses flush_multiplier_fast; Default is inert.
-                            float flush_multiplier = (m_config.prime_volume_mode == PrimeVolumeMode::pvmFast)
-                                ? m_config.flush_multiplier_fast.get_at(extruder_id)
-                                : m_config.flush_multiplier.get_at(extruder_id);
-                            volume_to_purge *= flush_multiplier;
-                            volume_to_purge = layer_tools.wiping_extrusions().mark_wiping_extrusions(
-                                *this, current_filament_id, filament_id, volume_to_purge);
-                        }
-                        nozzle_recorder.set_nozzle_status(nozzle_id, filament_id, extruder_id);
-                    }
-                }
-
-                //During the filament change, the extruder will extrude an extra length of grab_length for the corresponding detection, so the purge can reduce this length.
-                int grab_extruder_id = filament_maps[filament_id] - 1;
-                float grab_purge_volume = m_config.grab_length.get_at(grab_extruder_id) * 2.4; //(diameter/2)^2*PI=2.4
-                volume_to_purge = std::max(0.f, volume_to_purge - grab_purge_volume);
-
-                // Prime volume per-filament: the tower now picks extruder-change vs nozzle-change
-                // (carousel) internally per plan layer, so pass both candidates (BBS pattern).
-                float wipe_volume_ec = filament_id < m_config.filament_prime_volume.values.size()
-                    ? m_config.filament_prime_volume.values[filament_id]
-                    : (float) m_config.prime_volume;
-                float wipe_volume_nc = filament_id < m_config.filament_prime_volume_nc.values.size()
-                    ? m_config.filament_prime_volume_nc.values[filament_id]
-                    : (float) m_config.prime_volume;
-                if (m_config.prime_volume_mode == PrimeVolumeMode::pvmSaving) {
-                    wipe_volume_ec = 15.f;
-                    wipe_volume_nc = 15.f;
-                }
-
-                wipe_tower.plan_toolchange((float)layer_tools.wipe_tower_print_z, (float)layer_tools.wipe_tower_layer_height, current_filament_id, filament_id,
-                    wipe_volume_ec, wipe_volume_nc, volume_to_purge);
-                current_filament_id = filament_id;
-            }
-            layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);
-
-            // if enable timelapse, slice all layer
-            if (m_config.enable_wrapping_detection || enable_timelapse_print()) {
-                if (layer_tools.wipe_tower_partitions == 0) wipe_tower.set_last_layer_extruder_fill(false);
-                continue;
-            }
-
-            if (&layer_tools == &m_wipe_tower_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
-                break;
-        }
-        }
-
-        wipe_tower.set_used_filament_ids(std::vector<int>(used_filament_ids.begin(), used_filament_ids.end()));
-
-        std::vector<int> categories;
-        for (size_t i = 0; i < m_config.filament_adhesiveness_category.values.size(); ++i) {
-            categories.push_back(m_config.filament_adhesiveness_category.get_at(i));
-        }
-        wipe_tower.set_filament_categories(categories);
-
-        // Generate the wipe tower layers.
-        m_wipe_tower_data.tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
-        wipe_tower.generate_new(m_wipe_tower_data.tool_changes);
-        m_wipe_tower_data.depth      = wipe_tower.get_depth();
-        m_wipe_tower_data.width      = wipe_tower.width();
-        m_wipe_tower_data.brim_width = wipe_tower.get_brim_width();
-        m_wipe_tower_data.bbx = wipe_tower.get_bbx();
-        m_wipe_tower_data.rib_offset = wipe_tower.get_rib_offset();
-
-        // Unload the current filament over the purge tower.
-        coordf_t layer_height = m_objects.front()->config().layer_height.value;
-        bool generate_final_purge = true;
-        if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
-            // The wipe tower goes up to the last layer of the print.
-            if (wipe_tower.layer_finished()) {
-                // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
-                // Lift Z to the next layer.
-                wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
-                                     true);
-            } else {
-                // There is yet enough space at this layer of the wipe tower for the final purge.
-            }
-        } else {
-            // The wipe tower does not reach the last print layer.
-            // Skip final purge to avoid generating purge lines in mid-air.
-            assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
-            generate_final_purge = false;
-        }
-        m_wipe_tower_data.final_purge = generate_final_purge
-            ? Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int)(-1)))
-            : Slic3r::make_unique<WipeTower::ToolChangeResult>();
-
-        m_wipe_tower_data.used_filament         = wipe_tower.get_used_filament();
-        m_wipe_tower_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
-        m_wipe_tower_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(), wipe_tower.get_height(), wipe_tower.get_brim_width(), config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
-                                         wipe_tower.get_rib_width(), wipe_tower.get_rib_length(), config().wipe_tower_fillet_wall.value);
-        const Vec3d origin                      = this->get_plate_origin();
-        m_fake_wipe_tower.rib_offset = wipe_tower.get_rib_offset();
-        m_fake_wipe_tower.set_fake_extrusion_data(wipe_tower.position() + m_fake_wipe_tower.rib_offset, wipe_tower.width(), wipe_tower.get_height(), wipe_tower.get_layer_height(),
-                                                  m_wipe_tower_data.depth,
-                                                  m_wipe_tower_data.brim_width, {scale_(origin.x()), scale_(origin.y())});
-        m_fake_wipe_tower.outer_wall = wipe_tower.get_outer_wall();
-    } else {
-        // Get wiping matrix to get number of extruders and convert vector<double> to vector<float>:
-        std::vector<float> flush_matrix(cast<float>(m_config.flush_volumes_matrix.values));
-        // Extract purging volumes for each extruder pair:
-        std::vector<std::vector<float>> wipe_volumes;
-        for (unsigned int i = 0; i<number_of_extruders; ++i)
-            wipe_volumes.push_back(std::vector<float>(flush_matrix.begin()+i*number_of_extruders, flush_matrix.begin()+(i+1)*number_of_extruders));
-
-        // Orca: itertate over wipe_volumes and change the non-zero values to the prime_volume
-        if ((!m_config.purge_in_prime_tower || !m_config.single_extruder_multi_material) && is_wipe_tower_type2) {
-            for (unsigned int i = 0; i < number_of_extruders; ++i) {
-                for (unsigned int j = 0; j < number_of_extruders; ++j) {
-                    if (wipe_volumes[i][j] > 0) {
-                        wipe_volumes[i][j] = m_config.prime_volume;
-                    }
-                }
-            }
-        }
-        // Initialize the wipe tower.
-        WipeTower2 wipe_tower(m_config, m_default_region_config, m_plate_index, m_origin, wipe_volumes,
-                              m_wipe_tower_data.tool_ordering.first_extruder(), is_BBL_printer());
-
-        // wipe_tower.set_retract();
-        // wipe_tower.set_zhop();
-
-        // Set the extruder & material properties at the wipe tower object.
-        for (size_t i = 0; i < number_of_extruders; ++i)
-            wipe_tower.set_extruder(i, m_config);
-
-        m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
-            wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
-
-        // Lets go through the wipe tower layers and determine pairs of extruder changes for each
-        // to pass to wipe_tower (so that it can use it for planning the layout of the tower)
-        {
-            unsigned int current_extruder_id = m_wipe_tower_data.tool_ordering.all_extruders().back();
-            // Orca: with Purge in prime tower on a multi-toolhead printer fed by a filament switcher, a lane change
-            // on a toolhead flushes on the tower from the filament that toolhead held, and a switch to a toolhead
-            // that already holds its filament only primes. The changes are followed in the order GCode makes them:
-            // priming loads every extruder, else the print starts on the last one.
-            const std::vector<int> lane_toolheads = this->lane_toolheads();
-            ToolheadLoads toolhead_loads(this->flushes_lane_changes_on_tower() ? lane_toolheads : std::vector<int>());
-            // With filament_switch_by_layer each layer has its own toolheads (LayerTools::switch_toolheads, empty when
-            // no lane moves): a lane loads into the toolhead of the layer that changes to it, and the current filament
-            // changes tools to itself on a layer that prints it on another toolhead than the one it is in.
-            const std::vector<int> &first_toolheads = m_wipe_tower_data.tool_ordering.front().switch_toolheads;
-            if (m_config.single_extruder_multi_material_priming)
-                for (unsigned int extruder_id : m_wipe_tower_data.tool_ordering.all_extruders())
-                    toolhead_loads.change_to(extruder_id, first_toolheads);
-            else
-                toolhead_loads.change_to(current_extruder_id, first_toolheads);
-            int current_toolhead = current_extruder_id < first_toolheads.size() ? first_toolheads[current_extruder_id] : -1;
-            for (auto &layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
-                if (!layer_tools.has_wipe_tower)
-                    continue;
-                bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
-                wipe_tower.plan_toolchange((float) layer_tools.wipe_tower_print_z, (float) layer_tools.wipe_tower_layer_height, current_extruder_id,
-                                           current_extruder_id, false);
-                const std::vector<int> &layer_toolheads = layer_tools.switch_toolheads;
-                for (const auto extruder_id : layer_tools.extruders) {
-                    const bool moves = extruder_id == current_extruder_id && extruder_id < layer_toolheads.size() &&
-                                       layer_toolheads[extruder_id] != current_toolhead;
-                    if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
-                        current_extruder_id || moves) {
-                        float     volume_to_wipe = m_config.prime_volume;
-                        const int lane_from      = toolhead_loads.change_to(extruder_id, layer_toolheads);
-                        if ((m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) || lane_from >= 0) {
-                            // The filament flushed out: the lane this toolhead held, or the previous tool on a single nozzle.
-                            const unsigned int flushed_id = lane_from >= 0 ? unsigned(lane_from) : current_extruder_id;
-                            if (lane_from >= 0) {
-                                const int toolhead = extruder_id < layer_toolheads.size() ? layer_toolheads[extruder_id] : lane_toolheads[extruder_id];
-                                volume_to_wipe     = std::max(volume_to_wipe, lane_change_flush(m_config, flushed_id, extruder_id, toolhead));
-                            } else {
-                                volume_to_wipe = wipe_volumes[current_extruder_id][extruder_id]; // total volume to wipe after this toolchange
-                                volume_to_wipe *= m_config.flush_multiplier.get_at(0);
-                            }
-                            // Not all of that can be used for infill purging:
-                            volume_to_wipe -= (float) m_config.filament_minimal_purge_on_wipe_tower.get_at(extruder_id);
-
-                            // try to assign some infills/objects for the wiping:
-                            volume_to_wipe = layer_tools.wiping_extrusions().mark_wiping_extrusions(*this, flushed_id, extruder_id,
-                                                                                                    volume_to_wipe);
-
-                            // add back the minimal amount toforce on the wipe tower:
-                            volume_to_wipe += (float) m_config.filament_minimal_purge_on_wipe_tower.get_at(extruder_id);
-                        }
-
-                        // request a toolchange at the wipe tower with at least volume_to_wipe purging amount
-                        wipe_tower.plan_toolchange((float) layer_tools.wipe_tower_print_z, (float) layer_tools.wipe_tower_layer_height,
-                                                   current_extruder_id, extruder_id, volume_to_wipe, moves);
-                        current_extruder_id = extruder_id;
-                        current_toolhead    = extruder_id < layer_toolheads.size() ? layer_toolheads[extruder_id] : -1;
-                    }
-                }
-                layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);
-                if (&layer_tools == &m_wipe_tower_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
-                    break;
-            }
-        }
-
-        // Generate the wipe tower layers.
-        m_wipe_tower_data.tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
-        wipe_tower.generate(m_wipe_tower_data.tool_changes);
-        m_wipe_tower_data.depth             = wipe_tower.get_depth();
-        m_wipe_tower_data.width             = wipe_tower.width();
-        m_wipe_tower_data.z_and_depth_pairs = wipe_tower.get_z_and_depth_pairs();
-        m_wipe_tower_data.brim_width        = wipe_tower.get_brim_width();
-        m_wipe_tower_data.height            = wipe_tower.get_wipe_tower_height();
-        m_wipe_tower_data.bbx               = wipe_tower.get_bbx();
-        m_wipe_tower_data.rib_offset        = wipe_tower.get_rib_offset();
-
-        // Unload the current filament over the purge tower.
-        coordf_t layer_height = m_objects.front()->config().layer_height.value;
-        bool generate_final_purge = true;
-        if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
-            // The wipe tower goes up to the last layer of the print.
-            if (wipe_tower.layer_finished()) {
-                // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
-                // Lift Z to the next layer.
-                wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
-                                     true);
-            } else {
-                // There is yet enough space at this layer of the wipe tower for the final purge.
-            }
-        } else if (m_config.single_extruder_multi_material) {
-            // The tower stops below the last print layer, but a single-extruder MMU still has to unload the last
-            // filament. Unload at the object's top layer so the nozzle doesn't descend into the part on its way
-            // to the tower.
-            wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z), float(layer_height), 0, false, true);
-        } else {
-            // The wipe tower does not reach the last print layer and nothing needs unloading: without SEMM the
-            // final purge only rams, with no retraction or parking, so it would just extrude in mid-air.
-            // Skip final purge to avoid generating purge lines in mid-air.
-            generate_final_purge = false;
-        }
-        m_wipe_tower_data.final_purge = generate_final_purge
-            ? Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int)(-1)))
-            : Slic3r::make_unique<WipeTower::ToolChangeResult>();
-
-        m_wipe_tower_data.used_filament         = wipe_tower.get_used_filament();
-        m_wipe_tower_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
-        // Only a cone wall prints the stabilization cone, whatever cone angle the config holds.
-        const float cone_angle = config().wipe_tower_wall_type.value == WipeTowerWallType::wtwCone ?
-                                     static_cast<float>(config().wipe_tower_cone_angle.value) : 0.f;
-        m_wipe_tower_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(),
-                                         wipe_tower.get_wipe_tower_height(), wipe_tower.get_brim_width(),
-                                         config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
-                                         wipe_tower.get_rib_width(), wipe_tower.get_rib_length(),
-                                         config().wipe_tower_fillet_wall.value, cone_angle);
-        const Vec3d origin                      = this->get_plate_origin();
-        // FakeWipeTower::pos is a bed-frame translation applied after rotation
-        // (getFakeExtrusionPathsFromWipeTower2 rotates about the local origin), so the
-        // tower-local rib offset must be rotated into the bed frame first.
-        m_fake_wipe_tower.rib_offset = Eigen::Rotation2Df(Geometry::deg2rad((float)config().wipe_tower_rotation_angle.value)) *
-                                       wipe_tower.get_rib_offset();
-        m_fake_wipe_tower.set_fake_extrusion_data(wipe_tower.position() + m_fake_wipe_tower.rib_offset, wipe_tower.width(), wipe_tower.get_wipe_tower_height(),
-                                                  config().initial_layer_print_height, m_wipe_tower_data.depth,
-                                                  m_wipe_tower_data.z_and_depth_pairs, m_wipe_tower_data.brim_width,
-                                                  config().wipe_tower_rotation_angle, cone_angle,
-                                                  {scale_(origin.x()), scale_(origin.y())});
-    }
+    tower.build(*this, m_wipe_tower_data, m_fake_wipe_tower);
 
     // The clamps and checks above work from estimates; re-test the exact generated footprint
     // so an off-plate tower fails with a clear error instead of exporting unprintable G-code
@@ -6418,6 +6073,9 @@ void Print::reload_gcode_moves(GCodeProcessorResult* result) const
     std::lock_guard<std::mutex> lock(result->result_mutex);
     result->moves      = std::move(reloaded.moves);
     result->lines_ends = std::move(reloaded.lines_ends);
+    // The moves' profile ids index the edited file's line profiles, and the script may have removed the metadata.
+    result->overhang_line_profiles = std::move(reloaded.overhang_line_profiles);
+    result->has_overhang_metadata  = reloaded.has_overhang_metadata;
 }
 
 int Print::object_skirt_loops(const Polygon *hull) const
@@ -6673,6 +6331,7 @@ const std::string PrintStatistics::TotalFilamentUsedWipeTowerValueMask = "; tota
 //extrusions
 #define JSON_EXTRUSION_ENTITY_TYPE             "entity_type"
 #define JSON_EXTRUSION_NO_SORT                 "no_sort"
+#define JSON_EXTRUSION_PRINT_BEFORE_WALLS      "print_before_walls"
 #define JSON_EXTRUSION_PATHS                   "paths"
 #define JSON_EXTRUSION_ENTITIES                "entities"
 #define JSON_EXTRUSION_TYPE_PATH               "path"
@@ -6826,6 +6485,7 @@ static bool convert_extrusion_to_json(json& entity_json, json& entity_paths_json
     else {
         //recursive collections
         entity_json[JSON_EXTRUSION_NO_SORT] = collection->no_sort;
+        entity_json[JSON_EXTRUSION_PRINT_BEFORE_WALLS] = collection->print_before_walls;
         for (const ExtrusionEntity* recursive_extrusion_entity : collection->entities) {
             json recursive_entity_json, recursive_entity_paths_json = json::array();
             bool ret = convert_extrusion_to_json(recursive_entity_json, recursive_entity_paths_json, recursive_extrusion_entity);
@@ -7108,6 +6768,7 @@ static bool convert_extrusion_from_json(const json& entity_json, ExtrusionEntity
             return false;
         }
         collection->no_sort = entity_json[JSON_EXTRUSION_NO_SORT];
+        collection->print_before_walls = entity_json.value(JSON_EXTRUSION_PRINT_BEFORE_WALLS, false);
         int entities_count = entity_json[JSON_EXTRUSION_ENTITIES].size();
         for (int entity_index = 0; entity_index < entities_count; entity_index++)
         {

@@ -91,6 +91,14 @@ jobs:
           if [ "$branch" != "main" ]; then
             case "$branch" in
               release/*) ;;
+              # Orca: a copy of the repo releases from its own line. Its builds carry no
+              # signature pins, because the pins belong to OrcaSlicer's own releases.
+              multi-toolhead-mmu*)
+                if [ "$GITHUB_REPOSITORY" = "OrcaSlicer/OrcaSlicer" ]; then
+                  echo "::error::'$branch' is not a release branch of $GITHUB_REPOSITORY."
+                  exit 1
+                fi
+                ;;
               *)
                 echo "::error::Expected source run #$RUN_ID to be on branch 'main' or 'release/*', got '$branch'. Pull-request and feature-branch runs build without the release signature pins and must not be published; pick a 'main' or 'release/*' run."
                 exit 1
@@ -297,7 +305,7 @@ jobs:
   # the Sparkle prerelease channel by the worker, from the release's own flag.
   release_metadata:
     name: Sign the macOS DMG for the appcast
-    if: ${{ github.event_name == 'release' && github.event.release.tag_name != 'nightly-builds' }}
+    if: ${{ github.repository == 'OrcaSlicer/OrcaSlicer' && github.event_name == 'release' && github.event.release.tag_name != 'nightly-builds' }}
     runs-on: macos-15
     # SPARKLE_PRIVATE_KEY is a repository secret, so any workflow in this repository can
     # use it; this job is gated only by the publisher check below and by the Build all run

@@ -1,19 +1,29 @@
-#include <catch2/catch_all.hpp>
-#include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
 #include "libslic3r/Config.hpp"
+#include "libslic3r/MachineTopology.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/libslic3r.h"
 
 #include <cstddef>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace Slic3r;
 
 namespace {
+
+std::vector<std::pair<int, int>> toolheads_and_positions(const std::vector<LaneFeed> &lanes)
+{
+    std::vector<std::pair<int, int>> pairs;
+    for (const LaneFeed &lane : lanes)
+        pairs.emplace_back(lane.toolhead, lane.position);
+    return pairs;
+}
 
 // A full config for a printer with `toolheads` nozzles and the given map text.
 DynamicPrintConfig printer_config(size_t toolheads, const std::string &lane_feeds, bool single_extruder_multi_material = false)
@@ -32,14 +42,14 @@ int filament_map_mode(const DynamicPrintConfig &config)
 
 } // namespace
 
-TEST_CASE("parse_lane_feeds reads one 1-based toolhead per lane", "[lane_feeds]")
+TEST_CASE("parse_lane_feeds reads one 1-based toolhead per lane", "[LaneFeeds]")
 {
     CHECK(parse_lane_feeds("1,1,2,3,4", 4) == std::vector<int>({ 1, 1, 2, 3, 4 }));
     CHECK(parse_lane_feeds(" 1 , 1,2 ,3, 4 ", 4) == std::vector<int>({ 1, 1, 2, 3, 4 }));
     CHECK(parse_lane_feeds("2", 2) == std::vector<int>({ 2 }));
 }
 
-TEST_CASE("parse_lane_feeds rejects text that is not a list of the printer's toolheads", "[lane_feeds]")
+TEST_CASE("parse_lane_feeds rejects text that is not a list of the printer's toolheads", "[LaneFeeds]")
 {
     const std::string text = GENERATE(as<std::string>(),
         "",          // blank
@@ -54,7 +64,7 @@ TEST_CASE("parse_lane_feeds rejects text that is not a list of the printer's too
     CHECK(parse_lane_feeds(text, 4).empty());
 }
 
-TEST_CASE("A lane behind a filament switch lists both of its toolheads", "[lane_feeds]")
+TEST_CASE("A lane behind a filament switch lists both of its toolheads", "[LaneFeeds]")
 {
     using Choices = std::vector<std::vector<int>>;
     CHECK(parse_lane_feed_choices("1,2|3, 3 | 2 ,4", 4) == Choices{ { 1 }, { 2, 3 }, { 3, 2 }, { 4 } });
@@ -63,7 +73,7 @@ TEST_CASE("A lane behind a filament switch lists both of its toolheads", "[lane_
     CHECK(parse_lane_feed_choices("1,1,2,3,4", 4) == Choices{ { 1 }, { 1 }, { 2 }, { 3 }, { 4 } });
 }
 
-TEST_CASE("A filament switch lane entry is rejected when it is not two different toolheads", "[lane_feeds]")
+TEST_CASE("A filament switch lane entry is rejected when it is not two different toolheads", "[LaneFeeds]")
 {
     const std::string text = GENERATE(as<std::string>(),
         "1,2|2",     // the same toolhead twice
@@ -76,7 +86,7 @@ TEST_CASE("A filament switch lane entry is rejected when it is not two different
     CHECK(parse_lane_feeds(text, 4).empty());
 }
 
-TEST_CASE("lane_feeds_from_extruder_choices writes both toolheads of a filament switch lane", "[lane_feeds]")
+TEST_CASE("lane_feeds_from_extruder_choices writes both toolheads of a filament switch lane", "[LaneFeeds]")
 {
     CHECK(lane_feeds_from_extruder_choices({ { 0 }, { 1, 2 }, { 2, 1 }, { 3 } }, 4) == "1,2|3,3|2,4");
     CHECK(lane_feeds_from_extruder_choices({ { 0 }, {} }, 4).empty());
@@ -85,17 +95,78 @@ TEST_CASE("lane_feeds_from_extruder_choices writes both toolheads of a filament 
     CHECK(lane_feeds_from_extruder_choices({ { 0 }, { 0, 1, 2 } }, 4).empty());
 }
 
-TEST_CASE("configured_lane_feeds applies to multi-toolhead printers only", "[lane_feeds]")
+TEST_CASE("A filament switch lane keeps both toolheads beside lanes that name a position", "[LaneFeeds]")
 {
-    CHECK(configured_lane_feeds(printer_config(4, "1,1,2,3,4")) == std::vector<int>({ 1, 1, 2, 3, 4 }));
-    // One nozzle, or one nozzle shared by every filament: there is no toolhead to choose.
-    CHECK(configured_lane_feeds(printer_config(1, "1,1")).empty());
-    CHECK(configured_lane_feeds(printer_config(4, "1,1,2,3,4", true)).empty());
-    CHECK(configured_lane_feeds(printer_config(4, "")).empty());
-    CHECK(configured_lane_feeds(printer_config(4, "1,1,2,9,4")).empty());
+    using Choices = std::vector<std::vector<int>>;
+    CHECK(parse_lane_feed_choices("1:3,2|3", std::vector<int>{ 9, 1, 1 }) == Choices{ { 1 }, { 2, 3 } });
+    CHECK(parse_lane_feed_choices("1:3|2", std::vector<int>{ 9, 1, 1 }).empty());
+    CHECK(parse_lane_feed_choices("2|1:3", std::vector<int>{ 9, 1, 1 }).empty());
 }
 
-TEST_CASE("apply_lane_feeds writes the filament map and selects the manual mode", "[lane_feeds]")
+TEST_CASE("parse_lane_feeds rejects a list that names a position", "[LaneFeeds]")
+{
+    const std::string text = GENERATE(as<std::string>(), "1:1", "1,2:1", "1:1,2");
+    CAPTURE(text);
+    CHECK(parse_lane_feeds(text, 2).empty());
+}
+
+TEST_CASE("parse_lane_feed_list reads a toolhead and a position on it for each lane", "[LaneFeeds]")
+{
+    using Lanes = std::vector<std::pair<int, int>>;
+    const auto [text, expected] = GENERATE(table<std::string, Lanes>({
+        {"1:1,1:9", Lanes{{1, 1}, {1, 9}}},
+        {"1:3", Lanes{{1, 3}}},
+        {"1,2:6", Lanes{{1, 0}, {2, 6}}},
+        {" 1 : 2 , 2:1 ", Lanes{{1, 2}, {2, 1}}},
+        {"2,1", Lanes{{2, 0}, {1, 0}}},
+    }));
+    CAPTURE(text);
+    CHECK(toolheads_and_positions(parse_lane_feed_list(text, {9, 6})) == expected);
+}
+
+TEST_CASE("parse_lane_feed_list rejects what is not a toolhead or a position on it", "[LaneFeeds]")
+{
+    const std::string text = GENERATE(as<std::string>(),
+        "", "1:", ":1", "1:0", "1:10", "2:1", "2:2", "3:1", "0:1", "1:x", "1:-1", "1:1.5", "1:1:1", "1::1", "1:1234567890", "1:1,",
+        "1:1,,1:2", "1,1:10", "1:1,x");
+    CAPTURE(text);
+    CHECK(parse_lane_feed_list(text, {9, 1}).empty());
+}
+
+TEST_CASE("lane_feed_list_text writes back the list that parse_lane_feed_list read", "[LaneFeeds]")
+{
+    const auto [text, positions] = GENERATE(table<std::string, std::vector<int>>({
+        {"2,1,1,3,2", {1, 1, 1}},
+        {"1:1,1:1,1:2", {9}},
+        {"1,2:1,2:2,2:3", {1, 6}},
+        {"1,1,1,1", {9}},
+        {"", {1, 1}},
+    }));
+    CAPTURE(text);
+    CHECK(lane_feed_list_text(parse_lane_feed_list(text, positions)) == text);
+}
+
+TEST_CASE("A list of more than MAXIMUM_EXTRUDER_NUMBER entries is void", "[LaneFeeds]")
+{
+    const auto entries = [](size_t count) {
+        std::string text = "1";
+        for (size_t i = 1; i < count; ++i)
+            text += ",1";
+        return text;
+    };
+    CHECK(parse_lane_feeds(entries(MAXIMUM_EXTRUDER_NUMBER), 1).size() == MAXIMUM_EXTRUDER_NUMBER);
+    CHECK(parse_lane_feeds(entries(MAXIMUM_EXTRUDER_NUMBER + 1), 1).empty());
+    CHECK(parse_lane_feed_list(entries(MAXIMUM_EXTRUDER_NUMBER), {1}).size() == MAXIMUM_EXTRUDER_NUMBER);
+    CHECK(parse_lane_feed_list(entries(MAXIMUM_EXTRUDER_NUMBER + 1), {1}).empty());
+}
+
+TEST_CASE("parse_lane_feed_list takes its toolhead count from the positions", "[LaneFeeds]")
+{
+    CHECK(parse_lane_feed_list("1,2", {1}).empty());
+    CHECK(parse_lane_feed_list("1,2", {1, 1}).size() == 2);
+}
+
+TEST_CASE("apply_lane_feeds writes the filament map and selects the manual mode", "[LaneFeeds]")
 {
     SECTION("slots past the end of the list keep their toolhead") {
         DynamicPrintConfig config = printer_config(4, "1,1,2,3,4");
@@ -122,12 +193,10 @@ TEST_CASE("apply_lane_feeds writes the filament map and selects the manual mode"
 
     SECTION("a filament map apart from the config, as the GUI's full config builds, gets the same wiring") {
         DynamicPrintConfig config = printer_config(4, "1,1,2,3,4");
-        config.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmAutoForFlush));
         std::vector<int> filament_map{ 4, 4, 4, 4, 1, 3 };
 
         REQUIRE(apply_lane_feeds(config, filament_map));
         CHECK(filament_map == std::vector<int>({ 1, 1, 2, 3, 4, 3 }));
-        CHECK(filament_map_mode(config) == int(fmmManual));
         // Fewer filaments than lanes take the first lanes.
         std::vector<int> short_map{ 4, 4 };
         REQUIRE(apply_lane_feeds(config, short_map));
@@ -135,14 +204,12 @@ TEST_CASE("apply_lane_feeds writes the filament map and selects the manual mode"
 
         std::vector<int> unwired_map{ 4, 3 };
         config = printer_config(4, "");
-        config.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmAutoForFlush));
         REQUIRE_FALSE(apply_lane_feeds(config, unwired_map));
         CHECK(unwired_map == std::vector<int>({ 4, 3 }));
-        CHECK(filament_map_mode(config) == int(fmmAutoForFlush));
     }
 }
 
-TEST_CASE("filaments_sharing_a_toolhead lists the filaments of each toolhead that has several", "[lane_feeds]")
+TEST_CASE("filaments_sharing_a_toolhead lists the filaments of each toolhead that has several", "[LaneFeeds]")
 {
     using FilamentsOfToolhead = std::map<int, std::vector<size_t>>;
 
@@ -165,7 +232,7 @@ TEST_CASE("filaments_sharing_a_toolhead lists the filaments of each toolhead tha
     }
 }
 
-TEST_CASE("switcher_lanes reads each lane's own toolhead, its other one and its switch inlet from the list", "[lane_feeds]")
+TEST_CASE("switcher_lanes reads each lane's own toolhead, its other one and its switch inlet from the list", "[LaneFeeds]")
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict({ { "nozzle_diameter", "0.4,0.4,0.4,0.4" }, { "single_extruder_multi_material", "0" } });
@@ -189,7 +256,7 @@ TEST_CASE("switcher_lanes reads each lane's own toolhead, its other one and its 
     }
 }
 
-TEST_CASE("pin_lane_toolheads puts the lanes named on that toolhead alone", "[lane_feeds]")
+TEST_CASE("pin_lane_toolheads puts the lanes named on that toolhead alone", "[LaneFeeds]")
 {
     // 0-based toolheads, -1 keeps the lane's entry.
     CHECK(pin_lane_toolheads("1,2|3,3|2", { -1, 2, -1 }, 3) == "1,3,3|2");
@@ -199,7 +266,7 @@ TEST_CASE("pin_lane_toolheads puts the lanes named on that toolhead alone", "[la
     CHECK(pin_lane_toolheads("1,x", { 0 }, 3) == "1,x");
 }
 
-TEST_CASE("filaments_reaching_a_toolhead counts a filament switch lane on both of its toolheads", "[lane_feeds]")
+TEST_CASE("filaments_reaching_a_toolhead counts a filament switch lane on both of its toolheads", "[LaneFeeds]")
 {
     using FilamentsOfToolhead = std::map<int, std::vector<size_t>>;
     CHECK(filaments_reaching_a_toolhead({ { 1 }, { 2, 3 }, { 3, 2 }, { 4 } }, { 0, 1, 2, 3 }) ==

@@ -30,6 +30,8 @@
 #include "DeviceCore/DevDefs.h"
 #include "DeviceCore/DevConfigUtil.h"
 #include "DeviceCore/DevFirmware.h"
+#include "DeviceCore/DevExtruderSystem.h" // DevAgentToolheads
+#include "DeviceCore/DevFilamentBoxHeater.h"
 #include "DeviceCore/DevCalib.h" // Orca: adopt DeviceCore split (defines DevCalib, CalibStatus, ManualPaCaliMethod)
 #include "DeviceErrorDialog.hpp"
 
@@ -130,8 +132,10 @@ private:
     DevLamp*          m_lamp;
     std::shared_ptr<DevExtensionTool> m_extension_tool;
     DevExtderSystem*  m_extder_system;
+    DevAgentToolheads m_agent_toolheads;
     DevNozzleSystem*  m_nozzle_system;
     std::shared_ptr<DevFilaSystem> m_fila_system;
+    std::vector<DevFilamentBoxHeater> m_filament_box_heaters;
     DevFilaSwitch*    m_fila_switch;
     DevFan*           m_fan;
     DevBed *          m_bed;
@@ -244,6 +248,8 @@ public:
 
     //PRINTER_TYPE printer_type = PRINTER_3DPrinter_UKNOWN;
     std::string printer_type;       /* model_id */
+    // Firmware model code reported by /info at discovery ("F012"); see BBLocalMachine.
+    std::string model_code;
 
     // id of the IPrinterAgent that was used to discover or bind this device (IPrinterAgent::get_agent_info().id,
     // e.g. "bbl"), stamped at creation time — not derived from get_agent(), since m_agent is a single
@@ -312,12 +318,12 @@ public:
     bool is_tunnel_mqtt = false;
 
     //AmsTray vt_tray;                        // virtual tray
-    // Orca: 64 bits, so a printer agent can report more trays than Bambu's 32.
-    uint64_t ams_exist_bits = 0;
-    uint64_t tray_exist_bits = 0;
-    uint64_t tray_is_bbl_bits = 0;
-    uint64_t tray_read_done_bits = 0;
-    uint64_t tray_reading_bits = 0;
+    // 64-bit: on Windows `long` is 32-bit and newer printers (e.g. H3C) report bits above 31.
+    long long ams_exist_bits = 0;
+    long long tray_exist_bits = 0;
+    long long tray_is_bbl_bits = 0;
+    long long tray_read_done_bits = 0;
+    long long tray_reading_bits = 0;
     // Orca: the bit an AMS HT's unit (ams_exist_bits) and tray (the tray bits)
     // starts at; Bambu's 4 and 16 unless a printer agent moves them past its other units.
     int   ams_ht_exist_bit = 4;
@@ -390,6 +396,10 @@ public:
 
     /* parts */
     DevExtderSystem* GetExtderSystem() const { return m_extder_system; }
+    // Orca: every toolhead of a printer agent other than Bambu's that reports them; empty otherwise
+    const DevAgentToolheads& GetAgentToolheads() const { return m_agent_toolheads; }
+    // Orca: the filament box heater of a printer agent other than Bambu's that reports one; empty otherwise
+    const std::vector<DevFilamentBoxHeater>& GetFilamentBoxHeaters() const { return m_filament_box_heaters; }
     std::weak_ptr<DevExtensionTool> GetExtensionTool() const { return m_extension_tool; }
 
     DevNozzleSystem* GetNozzleSystem() const { return m_nozzle_system;}
@@ -504,6 +514,9 @@ public:
     ManualPaCaliMethod         manual_pa_cali_method = ManualPaCaliMethod::PA_LINE;
     bool                       has_get_pa_calib_tab{ false };
     bool                       request_tab_from_bbs { false };
+    // full-table extrusion_cali_get (multi-extruder / nozzle rack): rows are filtered client-side by these, -1 = no filter
+    float                      pa_calib_tab_filter_dia { -1.0f };
+    int                        pa_calib_tab_filter_ext { -1 };
     std::vector<PACalibResult> pa_calib_tab;
     bool                       get_pa_calib_result { false };
     std::vector<PACalibResult> pa_calib_results;
@@ -1096,6 +1109,7 @@ public:
     int command_set_nozzle_new(int nozzle_id, int temp);
     int command_refresh_nozzle();
     int command_set_chamber(int temp);
+    int command_set_filament_box(int id, int temp);
     // Whether the job may be resumed only at the printer, as certain processing tasks (such as laser) are:
     // check_resume_condition()'s rule, which it tells the person in a dialog.
     bool resume_only_at_printer() const;
@@ -1148,6 +1162,7 @@ public:
     int command_set_pa_calibration(const std::vector<PACalibResult>& pa_calib_values, bool is_auto_cali);
     int command_delete_pa_calibration(const PACalibIndexInfo& pa_calib);
     int command_get_pa_calibration_tab(const PACalibExtruderInfo& calib_info);
+    bool supports_full_pa_calib_table() const;
     int command_get_pa_calibration_result(float nozzle_diameter);
     int commnad_select_pa_calibration(const PACalibIndexInfo& pa_calib_info);
 
@@ -1253,8 +1268,16 @@ public:
      * rather than fed through an AMS unit. This supports printers without AMS
      * or scenarios where users want to bypass the AMS.
      */
+    // Layout: [0] = main (255), [1] = deputy (254) when reported, then any further virtual slots the
+    // printer reports (e.g. H3C 247..253), ordered by descending id. Prefer get_vt_slot() over indexing.
     std::vector<DevAmsTray> vt_slot;
     DevAmsTray parse_vt_tray(nlohmann::json vtray);
+
+    // Virtual slot lookup by id (main, deputy and extra ids); nullptr when not reported.
+    DevAmsTray*       get_vt_slot(const std::string& vt_id);
+    const DevAmsTray* get_vt_slot(const std::string& vt_id) const;
+    // main/deputy ids, or any extra virtual slot id currently reported
+    bool              is_vt_slot_id(const std::string& id) const;
 
     /*get ams slot info*/
     bool    contains_tray(const std::string &ams_id, const std::string &tray_id) const;

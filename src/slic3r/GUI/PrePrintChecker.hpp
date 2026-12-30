@@ -84,6 +84,12 @@ enum PrintDialogStatus : unsigned int {
     PrintStatusRackNozzleMappingWaiting,
     PrintStatusRackNozzleMappingError,
     PrintStatusRackReading,
+    PrintStatusRackMoving,
+    PrintStatusNoAvailableHotend,
+    PrintStatusHotendLost,
+    PrintStatusCutterLost,
+    PrintStatusPenLost,
+    PrintStatusNoneHotendDockingCali,
     PrintStatusFilaSwitcherError,
     PrintStatusPrinterErrorEnd,
 
@@ -147,6 +153,10 @@ enum PrintDialogStatus : unsigned int {
     PrintStatusFilamentWarningWetSpool,
     // Orca: a filament printed outside its AFC spool's temperatures (SelectMachineDialog::CheckWarningSpoolTemps).
     PrintStatusFilamentWarningTempRange,
+    PrintStatusRackAmsNeedManualUnloadWarning,
+    PrintStatusRackAmsMixExtAmsWarning,
+    PrintStatusTpuSlipOnToolChangeWarning,
+    PrintStatusFilamentWarningHotendLowTempResidue,
     PrintStatusFilamentWarningEnd,
 
     PrintStatusWarningEnd,//->end error<-

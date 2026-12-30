@@ -37,7 +37,7 @@ public:
 
 public:
     static int get_flag_bits(std::string str, int start, int count = 1);
-    static int get_flag_bits(int num, int start, int count = 1, int base = 10);
+    static int get_flag_bits(long long num, int start, int count = 1, int base = 10);
     static uint32_t get_flag_bits_no_border(std::string str, int start_idx, int count = 1);
     // One bit of a 64-bit mask; false for a position outside it.
     static bool get_bit(uint64_t bits, int pos) { return pos >= 0 && pos < 64 && ((bits >> pos) & 1ULL) != 0; }
@@ -101,6 +101,9 @@ public:
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": " << e.what();
         }
     }
+
+    // Parse a json number or a (base-N) string into a 64-bit value. Leaves val unchanged on failure.
+    static void ParseLongLongVal(const nlohmann::json& j, long long& val, int base);
 
 public:
     static std::string get_longlong_val(const nlohmann::json& j);

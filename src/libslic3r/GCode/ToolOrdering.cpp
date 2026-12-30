@@ -11,6 +11,7 @@
 #include "ClipperUtils.hpp"
 #include "ParameterUtils.hpp"
 #include "GCode/ToolOrderUtils.hpp"
+#include "GCode/WipeTower.hpp"
 #include "FilamentGroupUtils.hpp"
 #include "MultiNozzleUtils.hpp"
 #include "MachineTopology.hpp"
@@ -462,6 +463,7 @@ void ToolOrdering::sort_and_build_data(const Print& print, unsigned int first_ex
     this->resolve_mixed_filaments(print.config());
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
+    this->enforce_in_layer_order();
     m_sorted = true;
 
     double max_layer_height = 0.;
@@ -484,6 +486,7 @@ void ToolOrdering::sort_and_build_data(const Print& print, unsigned int first_ex
         // Orca reorders a second time here (BBS has no such path); re-enforce so the
         // mixed sub-layer component order survives the extra pass.
         this->enforce_mixed_component_order();
+        this->enforce_in_layer_order();
         this->fill_wipe_tower_partitions(print.config(), object_bottom_z, max_layer_height);
     }
 
@@ -598,6 +601,7 @@ ToolOrdering::ToolOrdering(const Print &print, unsigned int first_extruder, bool
 	// Use the extruder switches from Model::custom_gcode_per_print_z to override the extruder to print the object.
 	// Do it only if all the objects were configured to be printed with a single extruder.
 	std::vector<std::pair<double, unsigned int>> per_layer_extruder_switches;
+    CustomGCode::Info codes;
 
     // BBS
 	if (auto num_filaments = unsigned(print.config().filament_diameter.size());
@@ -606,12 +610,15 @@ ToolOrdering::ToolOrdering(const Print &print, unsigned int first_extruder, bool
         print.model().get_curr_plate_custom_gcodes().mode == CustomGCode::MultiAsSingle) {
 		// Printing a single extruder platter on a printer with more than 1 extruder (or single-extruder multi-material).
 		// There may be custom per-layer tool changes available at the model.
-        per_layer_extruder_switches = custom_tool_changes(print.model().get_curr_plate_custom_gcodes(), num_filaments);
+        codes.gcodes = this->codes_on_layers(print.model().get_curr_plate_custom_gcodes().gcodes);
+        per_layer_extruder_switches = custom_tool_changes(codes, num_filaments);
 	}
 
     // Collect extruders reuqired to print the layers.
     for (auto object : print.objects())
         this->collect_extruders(*object, per_layer_extruder_switches);
+    if (! per_layer_extruder_switches.empty())
+        this->collect_in_layer_extruders(codes.gcodes);
 
     // Reorder the extruders to minimize tool switches.
     std::vector<unsigned int> first_layer_tool_order;
@@ -1062,6 +1069,66 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
 }
 
 
+LayerTools* ToolOrdering::layer_of_code(const CustomGCode::Item &code)
+{
+    auto it = std::lower_bound(m_layer_tools.begin(), m_layer_tools.end(), LayerTools(code.print_z - CustomGCode::SameLayerDistance));
+    return it != m_layer_tools.end() ? &*it : nullptr;
+}
+
+std::vector<CustomGCode::Item> ToolOrdering::codes_on_layers(std::vector<CustomGCode::Item> codes)
+{
+    for (CustomGCode::Item &code : codes)
+        if (code.position)
+            if (const LayerTools *lt = this->layer_of_code(code))
+                code.print_z = lt->print_z;
+    std::stable_sort(codes.begin(), codes.end());
+    return codes;
+}
+
+// Zero based filament that a change inside a layer switches to, with the fallback of custom_tool_changes().
+static unsigned int in_layer_extruder(const CustomGCode::Item &code, const PrintConfig &config)
+{
+    return code.extruder > int(config.filament_diameter.size()) ? 0 : code.extruder - 1;
+}
+
+void ToolOrdering::collect_in_layer_extruders(const std::vector<CustomGCode::Item> &codes)
+{
+    const PrintConfig &config = *m_print_config_ptr;
+    // A filament of its own for the prime tower prints on each of its layers.
+    if (config.enable_prime_tower && config.wipe_tower_filament != 0)
+        return;
+    const auto is_mixed = [&config](unsigned int filament) {
+        return filament < config.filament_is_mixed.size() && config.filament_is_mixed.values[filament];
+    };
+    for (const CustomGCode::Item &code : codes) {
+        const bool  change_in_layer = code.type == CustomGCode::ToolChange && code.position && code.extruder > 0;
+        LayerTools *lt = change_in_layer ? this->layer_of_code(code) : nullptr;
+        if (lt == nullptr)
+            continue;
+        const unsigned int extruder = in_layer_extruder(code, config);
+        if (lt->in_layer_extruders.empty()) {
+            // Still 1 based here, and 0 stands for any filament.
+            std::vector<unsigned int> extruders = lt->extruders;
+            extruders.erase(std::remove(extruders.begin(), extruders.end(), 0), extruders.end());
+            if (extruders.size() != 1 || is_mixed(extruders.front() - 1) || is_mixed(extruder) || extruder == extruders.front() - 1)
+                continue;
+            lt->in_layer_extruders = { extruders.front() - 1 };
+            lt->extruders          = extruders;
+        } else if (is_mixed(extruder) || extruder == lt->in_layer_extruders.back())
+            continue;
+        lt->in_layer_extruders.emplace_back(extruder);
+        lt->extruders.emplace_back(extruder + 1);
+        sort_remove_duplicates(lt->extruders);
+    }
+}
+
+void ToolOrdering::enforce_in_layer_order()
+{
+    for (LayerTools &lt : m_layer_tools)
+        if (! lt.in_layer_extruders.empty())
+            lt.extruders = lt.in_layer_extruders;
+}
+
 void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_t object_bottom_z, coordf_t max_layer_height)
 {
     if (m_layer_tools.empty())
@@ -1266,6 +1333,9 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
     // merge, which would otherwise size the joined tool changes with the sliver's height. The EPSILON
     // margin keeps layers sliced at exactly the minimum height, whose sums round below it, apart.
     const double min_tower_layer_height = std::max(calc_min_layer_height(config), 1e-3);
+    // A compacted tower folds a skipped layer into the next one (fold_skipped_wipe_tower_layers()), so a sliver above it need not join it.
+    const bool   tower_compacted         = wipe_tower_sparse_layers_skipped(config);
+    coordf_t     printed_tower_z_last    = -1.; // the last tower layer after the first that changes tools
     coordf_t     wipe_tower_print_z_last = 0.;
     // The layer that finishes the current tower layer, and whether any layer of it changes tools.
     LayerTools  *tower_layer_end         = nullptr;
@@ -1275,14 +1345,18 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
         lt.wipe_tower_layer_ends = true;
         // The G-code takes one tower result per tool change, so a layer that changes tools always
         // takes one; a layer that does not takes one only when it finishes the tower layer.
+        const bool first_tools = current_extruder == (unsigned int) -1;
         const bool changes = ! lt.extruders.empty() &&
-            (current_extruder == (unsigned int) -1 || lt.extruders.size() > 1 || lt.extruders.front() != current_extruder);
+            (first_tools || lt.extruders.size() > 1 || lt.extruders.front() != current_extruder);
         if (! lt.extruders.empty())
             current_extruder = lt.extruders.back();
         if (! lt.has_wipe_tower)
             continue;
         // Only a layer that prints joins, so the tower layer is always finished by a printing layer.
-        if (tower_layer_end != nullptr && ! lt.extruders.empty() && lt.print_z - wipe_tower_print_z_last + EPSILON < min_tower_layer_height) {
+        // The towers merge layers within 1e-3 mm of each other, so a layer that close has to join.
+        const bool folds = tower_compacted && printed_tower_z_last >= 0. && lt.print_z - wipe_tower_print_z_last > 1e-3 + EPSILON &&
+                           lt.print_z - printed_tower_z_last + EPSILON >= min_tower_layer_height;
+        if (tower_layer_end != nullptr && ! lt.extruders.empty() && lt.print_z - wipe_tower_print_z_last + EPSILON < min_tower_layer_height && ! folds) {
             lt.wipe_tower_print_z      = tower_layer_end->wipe_tower_print_z;
             lt.wipe_tower_layer_height = tower_layer_end->wipe_tower_layer_height;
             // The finish rides on the last tool change of the joined layers, as it does on its own
@@ -1300,6 +1374,8 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
             tower_layer_end            = &lt;
             tower_layer_changes        = changes;
         }
+        if (changes && ! first_tools)
+            printed_tower_z_last = lt.wipe_tower_print_z;
     }
 }
 
@@ -1560,57 +1636,6 @@ static std::vector<FlushMatrix> prepare_flush_matrices(const PrintConfig& print_
     return nozzle_flush_mtx;
 }
 
-// Groups each tool's nozzles into runs of the same diameter and flow type, or uses the nozzles the printer
-// reports installed on the tool (extruder_nozzle_stats) when it reports any.
-// full_config supplies default_nozzle_volume_type, which is not a static PrintConfig member.
-static std::vector<MultiNozzleUtils::NozzleGroupInfo> build_nozzle_groups(const MachineTopology& topology, const PrintConfig& print_config, const ConfigBase& full_config)
-{
-    std::vector<MultiNozzleUtils::NozzleGroupInfo> nozzle_groups;
-    auto extruder_nozzle_counts = get_extruder_nozzle_stats(print_config.extruder_nozzle_stats.values);
-    for (size_t idx = 0; idx < topology.tools.size(); ++idx) {
-        std::vector<std::pair<const MachineTopology::Nozzle*, int>> kinds;
-        for (const MachineTopology::Nozzle& nozzle : topology.nozzles) {
-            if (nozzle.tool != int(idx))
-                continue;
-            if (!kinds.empty() && kinds.back().first->diameter == nozzle.diameter && kinds.back().first->flow_type == nozzle.flow_type)
-                ++kinds.back().second;
-            else
-                kinds.emplace_back(&nozzle, 1);
-        }
-        if (kinds.empty())
-            continue;
-        if (idx >= extruder_nozzle_counts.size() || extruder_nozzle_counts[idx].empty()) {
-            // No rack synced or set: use the printer's per-slot defaults when they differ by slot (H3C: eight
-            // Standard hotends and one TPU285), so each filament can only land on a hotend that prints it.
-            // A profile with one default per extruder keeps the topology's nozzles.
-            const std::vector<NozzleVolumeType> slots = get_default_nozzle_volume_slots(full_config, int(idx));
-            const bool mixed = !slots.empty() && int(slots.size()) == topology.tools[idx].nozzle_positions &&
-                std::any_of(slots.begin(), slots.end(), [&slots](NozzleVolumeType t) { return t != slots.front(); });
-            if (mixed) {
-                const std::string diameter = format_diameter_to_str(kinds.front().first->diameter);
-                std::map<NozzleVolumeType, int> counts;
-                for (NozzleVolumeType t : slots)
-                    ++counts[t];
-                for (const auto& [volume_type, count] : counts)
-                    nozzle_groups.emplace_back(diameter, volume_type, int(idx), count);
-            } else {
-                for (const auto& [nozzle, count] : kinds)
-                    nozzle_groups.emplace_back(format_diameter_to_str(nozzle->diameter), nozzle->flow_type, int(idx), count);
-            }
-        } else {
-            std::string diameter = format_diameter_to_str(kinds.front().first->diameter);
-            NozzleVolumeType vt = kinds.front().first->flow_type;
-            if (vt == nvtHybrid) {
-                for (auto& [volume_type, count] : extruder_nozzle_counts[idx])
-                    nozzle_groups.emplace_back(diameter, volume_type, int(idx), count);
-            } else {
-                nozzle_groups.emplace_back(diameter, vt, int(idx), extruder_nozzle_counts[idx][vt]);
-            }
-        }
-    }
-    return nozzle_groups;
-}
-
 static std::vector<FilamentUsageType> get_filament_usage_types(const Print& print)
 {
     // Grouping sees the physical filaments of a mixed slot, never the slot.
@@ -1662,7 +1687,6 @@ static FilamentGroupContext build_filament_group_context(
     bool         has_multiple_nozzle = topology.has_nozzle_rack();
 
     auto nozzle_flush_mtx = prepare_flush_matrices(print_config);
-    auto nozzle_groups    = build_nozzle_groups(topology, print_config, print->full_print_config());
 
     std::vector<std::set<int>> ext_unprintable_filaments;
     collect_unprintable_limits(physical_unprintables, geometric_unprintables, extruder_nums, ext_unprintable_filaments);
@@ -1742,29 +1766,49 @@ static FilamentGroupContext build_filament_group_context(
     else
         context.group_info.filament_volume_map = std::vector<int>(filament_nums, (int)(NozzleVolumeType::nvtHybrid));
 
-    // Prefer the per-slot rack (type and diameter per physical slot) when a project or printer sync
-    // provided it; otherwise the per-type groups above.
-    {
-        std::vector<MultiNozzleUtils::NozzleInfo> per_slot = MultiNozzleUtils::build_nozzle_list_from_extruder_nozzles(print_config);
-        context.nozzle_info.nozzle_list = per_slot.empty() ? build_nozzle_list(nozzle_groups) : std::move(per_slot);
-    }
+    context.nozzle_info.nozzle_list = MultiNozzleUtils::build_nozzle_list(topology);
 
     // Multi nozzle diameter mode keeps every nozzle and restricts each filament to its chosen
     // diameter in the solver. With the mode off only nozzles of the printer's diameter are usable.
     const bool multi_diameter_mode = multi_nozzle_diameter_mode_enabled(print->full_print_config());
-    {
-        const std::vector<double>& extruder_diameters = print_config.nozzle_diameter.values;
-        for (MultiNozzleUtils::NozzleInfo& nozzle : context.nozzle_info.nozzle_list) {
-            if (multi_diameter_mode)
-                continue;
-            const int ext = nozzle.extruder_id >= 0 && nozzle.extruder_id < (int)extruder_diameters.size() ? nozzle.extruder_id : 0;
-            if (!extruder_diameters.empty() && nozzle.diameter != format_diameter_to_str(extruder_diameters[ext]))
-                nozzle.installed = false;
+    if (!multi_diameter_mode)
+        MultiNozzleUtils::leave_out_other_sizes(context.nozzle_info.nozzle_list, print_config.nozzle_diameter.values);
+    // Compared with NozzleInfo::diameter in the solver, so in its format ("0.60" from the filament list becomes "0.6").
+    if (multi_diameter_mode)
+        context.model_info.selected_nozzle_diameters = MultiNozzleUtils::nozzle_diameter_keys_for_filaments(print_config.filament_diameter_map.values);
+    context.model_info.selected_nozzle_diameters.resize(filament_nums);
+
+    // Hotend rack printers (H3C): one extruder carries the whole rack. Each hotend holds as many filaments as lanes
+    // feed it, and at least one, loaded at the start of the print. In Auto For Match each filament goes on the hotend
+    // loaded with a matching spool; a hotend then also holds every filament the printer reports in a unit bound to it,
+    // and the matching adds hotends as it needs them. In the other automatic modes, and in Auto For Match when the
+    // printer reports nothing loaded, virtual hotends (copies of a real one of the size the filament needs) take the
+    // filaments that outnumber those places, to be mapped onto trays when the print starts. Ported from BambuStudio.
+    // The manual mode keeps its own assignment (BambuStudio rewrote it for this; not ported).
+    if (is_single_ext_multi_nozzle(print->full_print_config()) && is_auto_filament_map_mode(mode)) {
+        // The capacity is per nozzle now; the one extruder may hold every filament.
+        context.machine_info.max_group_size = { int(filament_nums) };
+        std::vector<MultiNozzleUtils::NozzleInfo> &nozzle_list = context.nozzle_info.nozzle_list;
+        if (mode == FilamentMapMode::fmmAutoForMatch)
+            context.machine_info.nozzle_loaded_filaments =
+                MultiNozzleUtils::rack_loaded_filaments_by_group(topology, nozzle_list, print->get_nozzle_loaded_filament_info());
+        if (mode == FilamentMapMode::fmmAutoForMatch && has_installed_loaded_nozzle(context)) {
+            // The topology counts the lanes that feed each hotend, its own lane plus the trays of a unit on it, when
+            // the settings name that unit (extruder_ams_count). Which hotend an extra unit is bound to is only in the
+            // printer's report, which the topology doesn't take yet, so a hotend also holds its own lane plus each tray
+            // the printer reports bound to it alone, by the same rule. The report gives a
+            // unit's trays a place of their own on one hotend only, so two hotends never count the same trays.
+            std::vector<int> capacities = MultiNozzleUtils::rack_hotend_capacities(topology, nozzle_list);
+            MultiNozzleUtils::add_reported_rack_places(capacities, nozzle_list, context.machine_info.nozzle_loaded_filaments);
+            context.nozzle_info.per_nozzle_capacity = std::move(capacities);
+        } else {
+            const std::string default_diameter = print_config.nozzle_diameter.values.empty() ? std::string() :
+                                                                                              format_diameter_to_str(print_config.nozzle_diameter.values.front());
+            context.nozzle_info.per_nozzle_capacity =
+                MultiNozzleUtils::add_virtual_rack_hotends(topology, nozzle_list, collect_sorted_used_filaments(layer_filaments),
+                                                           context.model_info.selected_nozzle_diameters, default_diameter);
         }
     }
-    if (multi_diameter_mode)
-        context.model_info.selected_nozzle_diameters = print_config.filament_diameter_map.values;
-    context.model_info.selected_nozzle_diameters.resize(filament_nums);
 
     context.nozzle_info.extruder_nozzle_list = build_extruder_nozzle_list(context.nozzle_info.nozzle_list);
 
@@ -1941,6 +1985,45 @@ static void route_switch_lanes(const Print& print, const std::vector<std::vector
         *layer_toolheads = std::move(plan);
 }
 
+// Whether a filament set to one flow type can print on a nozzle of the other. Hybrid stands for any flow type.
+static bool flow_types_match(NozzleVolumeType filament_volume, NozzleVolumeType nozzle_volume)
+{
+    return filament_volume == nvtHybrid || nozzle_volume == nvtHybrid || filament_volume == nozzle_volume;
+}
+
+// Orca: on a nozzle rack, filament_nozzle_map can name rack positions, so a manual map is resolved
+// against the topology's nozzle list, which keeps each position's number, diameter and flow type.
+// The map can also hold plain grouping keys, so its values are read as positions only when every used
+// filament points at an installed nozzle of its own extruder (filament_map, 0-based) with a matching
+// flow type. std::nullopt otherwise and on a printer without a rack. Same rule as Bambu Studio's
+// resolve_manual_nozzle_map_to_index().
+static std::optional<MultiNozzleUtils::LayeredNozzleGroupResult> group_result_from_rack_positions(
+    const MachineTopology&           topology,
+    const std::vector<int>&          filament_map,
+    const std::vector<int>&          filament_volume_map,
+    const std::vector<int>&          filament_nozzle_map,
+    const std::vector<unsigned int>& used_filaments)
+{
+    if (!topology.has_nozzle_rack())
+        return std::nullopt;
+    const std::vector<MultiNozzleUtils::NozzleInfo> nozzle_list = MultiNozzleUtils::build_nozzle_list(topology);
+    const auto names_position = [&](unsigned int filament_id) {
+        if (filament_id >= filament_map.size() || filament_id >= filament_volume_map.size() || filament_id >= filament_nozzle_map.size())
+            return false;
+        const int position = filament_nozzle_map[filament_id];
+        if (position < 0 || size_t(position) >= nozzle_list.size())
+            return false;
+        const MultiNozzleUtils::NozzleInfo& nozzle = nozzle_list[size_t(position)];
+        return nozzle.installed && nozzle.extruder_id == filament_map[filament_id] &&
+               flow_types_match(NozzleVolumeType(filament_volume_map[filament_id]), nozzle.volume_type);
+    };
+    if (!std::all_of(used_filaments.begin(), used_filaments.end(), names_position)) {
+        BOOST_LOG_TRIVIAL(info) << "Filament nozzle map does not name rack positions, using the per-type nozzle list";
+        return std::nullopt;
+    }
+    return MultiNozzleUtils::LayeredNozzleGroupResult::create(filament_nozzle_map, nozzle_list, used_filaments);
+}
+
 // Nozzle-centric grouping. Dispatches by FilamentMapMode and returns a nozzle-aware
 // LayeredNozzleGroupResult. For single-extruder printers (X1/P1/A1/H2S) the grouping engine is not
 // invoked — the trivial all-master map is wrapped in a single-nozzle result, so their g-code is
@@ -1986,8 +2069,11 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
         // the same failure an unsatisfiable create() yields.
         std::optional<LayeredNozzleGroupResult> nozzle_result;
         if (print_config.filament_volume_map.values.size() == filament_nums &&
-            print_config.filament_nozzle_map.values.size() == filament_nums)
-            nozzle_result = LayeredNozzleGroupResult::create(used_filaments, manual_filament_map, print_config.filament_volume_map.values, print_config.filament_nozzle_map.values, get_extruder_nozzle_stats(print_config.extruder_nozzle_stats.values), diameter);
+            print_config.filament_nozzle_map.values.size() == filament_nums) {
+            nozzle_result = group_result_from_rack_positions(*print->topology(), manual_filament_map, print_config.filament_volume_map.values, print_config.filament_nozzle_map.values, used_filaments);
+            if (!nozzle_result)
+                nozzle_result = LayeredNozzleGroupResult::create(used_filaments, manual_filament_map, print_config.filament_volume_map.values, print_config.filament_nozzle_map.values, get_extruder_nozzle_stats(print_config.extruder_nozzle_stats.values), diameter);
+        }
         if (!nozzle_result)
             BOOST_LOG_TRIVIAL(error) << "Failed to build nozzle group result from filament nozzle map!";
         return nozzle_result ? *nozzle_result : LayeredNozzleGroupResult();
@@ -2025,9 +2111,17 @@ MultiNozzleUtils::LayeredNozzleGroupResult ToolOrdering::get_recommended_filamen
             auto manual_filament_map = print_config.filament_map.values;
             std::transform(manual_filament_map.begin(), manual_filament_map.end(), manual_filament_map.begin(), [](int v) { return v - 1; });
             ret = calc_filament_group_for_manual_multi_nozzle(manual_filament_map, context);
-        } else if (has_multiple_nozzle && mode == FilamentMapMode::fmmAutoForMatch) {
+        } else if (has_multiple_nozzle && mode == FilamentMapMode::fmmAutoForMatch && is_single_ext_multi_nozzle(print->full_print_config()) &&
+                   has_installed_loaded_nozzle(context)) {
+            // A hotend rack: each filament goes on the hotend loaded with a matching spool.
+            ret = calc_filament_group_for_nozzle_match(context);
+        } else if (has_multiple_nozzle && mode == FilamentMapMode::fmmAutoForMatch && !is_single_ext_multi_nozzle(print->full_print_config())) {
             ret = calc_filament_group_for_match_multi_nozzle(context);
         } else {
+            // A hotend rack in Auto For Match whose printer reports nothing loaded has no spool to match: every filament
+            // has to be loaded by hand wherever it goes, so the grouping that flushes least saves the most filament.
+            if (mode == FilamentMapMode::fmmAutoForMatch && has_multiple_nozzle)
+                context.group_info.mode = FGMode::FlushMode;
             // On single-nozzle extruders TPU prints alone on the master, and the engine spreads the rest over
             // the other extruders when there is more than one.
             auto tpu_filaments = get_filament_by_type(used_filaments, &print_config, "TPU");
@@ -2178,6 +2272,7 @@ static std::vector<MultiNozzleUtils::NozzleInfo> build_default_nozzle_list(const
 // sequential path proper).
 static MultiNozzleUtils::LayeredNozzleGroupResult build_group_result_from_map(
     const PrintConfig&               print_config,
+    const MachineTopology&           topology,
     const std::vector<int>&          filament_map_0based,
     const std::vector<unsigned int>& used_filaments)
 {
@@ -2193,6 +2288,8 @@ static MultiNozzleUtils::LayeredNozzleGroupResult build_group_result_from_map(
     if (has_multiple_nozzle &&
         print_config.filament_volume_map.values.size() == filament_nums &&
         print_config.filament_nozzle_map.values.size() == filament_nums) {
+        if (auto g = group_result_from_rack_positions(topology, filament_map_0based, print_config.filament_volume_map.values, print_config.filament_nozzle_map.values, used_filaments))
+            return *g;
         float diameter = print_config.nozzle_diameter.values.empty() ? 0.4f : static_cast<float>(print_config.nozzle_diameter.values.front());
         if (auto g = LayeredNozzleGroupResult::create(used_filaments, filament_map_0based, print_config.filament_volume_map.values, print_config.filament_nozzle_map.values, get_extruder_nozzle_stats(print_config.extruder_nozzle_stats.values), diameter))
             return *g;
@@ -2234,7 +2331,7 @@ static MultiNozzleUtils::LayeredNozzleGroupResult refine_groups_by_Nozzle_State(
             int  ext_id               = noz_info.extruder_id;
             auto ext_unprintable_fils = ctx.model_info.unprintable_filaments[ext_id];
             if (ext_unprintable_fils.count(fil) > 0 ||
-                (expected_volume != nvtHybrid && expected_volume != noz_info.volume_type) || (unprintable_volumes.count(noz_info.volume_type) != 0))
+                !flow_types_match(NozzleVolumeType(expected_volume), noz_info.volume_type) || (unprintable_volumes.count(noz_info.volume_type) != 0))
                 fil_unplaceable_nozs[fil].insert(noz);
         }
     }
@@ -3000,9 +3097,10 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
     }
 }
 
-void ToolOrdering::enforce_mixed_component_order()
+// Reorders the extruders of each layer so that the components of a mixed group print in the group's order.
+static void order_mixed_components(std::vector<LayerTools> &layer_tools)
 {
-    for (LayerTools &lt : m_layer_tools) {
+    for (LayerTools &lt : layer_tools) {
         if (lt.mixed_sub_layer_groups.empty())
             continue;
 
@@ -3084,6 +3182,11 @@ void ToolOrdering::enforce_mixed_component_order()
 
         lt.extruders = ordered;
     }
+}
+
+void ToolOrdering::enforce_mixed_component_order()
+{
+    order_mixed_components(m_layer_tools);
 }
 
 // Declared in ToolOrdering.hpp (exposed for unit testing).
@@ -3392,7 +3495,7 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     else {
         // by-object: grouping was decided in Print.cpp; just wrap the (0-based) config map.
         std::transform(filament_maps.begin(), filament_maps.end(), filament_maps.begin(), [](int value) {return value - 1; });
-        grouping_result = build_group_result_from_map(*print_config, filament_maps, used_filaments);
+        grouping_result = build_group_result_from_map(*print_config, *m_print->topology(), filament_maps, used_filaments);
     }
 
     // The grouping result comes from the nozzle-centric engine. For single-nozzle-per-extruder printers
@@ -3400,6 +3503,8 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     // placeholders are unchanged; H2C/A2L resolve to a nozzle-granular result (dynamic mode
     // resolves per-layer). GCode consumes this via Print::get_layered_nozzle_group_result().
     m_nozzle_group_result = grouping_result;
+    if (m_print != nullptr)
+        m_nozzle_group_result.set_handle_nozzle_as_extruder(m_print->config().handle_hotend_as_extruder.value);
     // Orca: the ToolOrdering member is stored unconditionally, but the Print-level store is gated
     // behind the not-sequential check hoisted above.
     if (m_print != nullptr && not_sequential)
@@ -3409,9 +3514,11 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     for (auto& item : maps_without_group)
         item = 0;
 
-    // A toolhead that flushes when it changes between its own filaments orders the filaments it prints, but only
-    // when every used filament has a nozzle, as the reorder drops a filament without one from its layer.
-    const bool orders_by_toolhead = !dynamic_reorder && m_print->flushes_per_toolhead() &&
+    // A toolhead that flushes when it changes between its own filaments orders the filaments it prints, and so does
+    // a toolhead that swaps hotends from a rack: a hotend swap flushes from the filament the incoming hotend holds,
+    // so the order goes hotend by hotend. Only when every used filament has a nozzle, as the reorder drops a
+    // filament without one from its layer.
+    const bool orders_by_toolhead = !dynamic_reorder && (m_print->flushes_per_toolhead() || m_print->topology()->has_nozzle_rack()) &&
                                     std::all_of(used_filaments.begin(), used_filaments.end(), [&grouping_result](unsigned int filament) {
                                         return grouping_result.get_nozzle_for_filament(int(filament), -1).has_value();
                                     });
@@ -3440,16 +3547,31 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
         reorder_filaments_for_multi_nozzle_extruder(filament_lists, grouping_result, layer_filaments, nozzle_flush_mtx, custom_sequence, &filament_sequences);
         sort_layers_by_toolhead(filament_sequences, toolhead_sorted_layers, filament_maps, used_filaments, cyclic_order);
 
+        // The mixed groups of every layer, for order_mixed_components(). Empty when no layer has one.
+        std::vector<LayerTools> mixed_layers;
+        if (std::any_of(m_layer_tools.begin(), m_layer_tools.end(), [](const LayerTools &lt) { return !lt.mixed_sub_layer_groups.empty(); }))
+            for (const LayerTools &lt : m_layer_tools) {
+                mixed_layers.emplace_back(lt.print_z);
+                for (const LayerTools::MixedSubLayerGroup &group : lt.mixed_sub_layer_groups)
+                    mixed_layers.back().mixed_sub_layer_groups.push_back({ group.mixed_slot_0based, group.components_0based });
+            }
         // The same ordering for other toolheads of the filaments, which the lane layout advice compares.
         m_filament_sequence_on_toolheads = [print_config, filament_lists, layer_filaments, nozzle_flush_mtx, used_filaments, filament_maps,
-                                            custom_sequence, toolhead_sorted_layers, cyclic_order](const std::vector<int> &toolhead_of_filament) {
+                                            custom_sequence, toolhead_sorted_layers, cyclic_order, topology = m_print->topology(),
+                                            mixed_layers = std::move(mixed_layers)](const std::vector<int> &toolhead_of_filament) {
             std::vector<int> filament_extruders = filament_maps; // 0-based
             for (size_t filament = 0; filament < std::min(filament_extruders.size(), toolhead_of_filament.size()); ++filament)
                 filament_extruders[filament] = toolhead_of_filament[filament] - 1;
             std::vector<std::vector<unsigned int>> sequences;
-            reorder_filaments_for_multi_nozzle_extruder(filament_lists, build_group_result_from_map(*print_config, filament_extruders, used_filaments),
+            reorder_filaments_for_multi_nozzle_extruder(filament_lists, build_group_result_from_map(*print_config, *topology, filament_extruders, used_filaments),
                                                         layer_filaments, nozzle_flush_mtx, custom_sequence, &sequences);
             sort_layers_by_toolhead(sequences, toolhead_sorted_layers, filament_extruders, used_filaments, cyclic_order);
+            std::vector<LayerTools> ordered_layers = mixed_layers;
+            for (size_t layer = 0; layer < ordered_layers.size(); ++layer)
+                ordered_layers[layer].extruders = std::move(sequences[layer]);
+            order_mixed_components(ordered_layers);
+            for (size_t layer = 0; layer < ordered_layers.size(); ++layer)
+                sequences[layer] = std::move(ordered_layers[layer].extruders);
             std::vector<unsigned int> filament_sequence;
             for (const std::vector<unsigned int> &layer_sequence : sequences)
                 filament_sequence.insert(filament_sequence.end(), layer_sequence.begin(), layer_sequence.end());
@@ -3609,6 +3731,25 @@ void ToolOrdering::assign_custom_gcodes(const Print &print)
 	assert(print.config().print_sequence == PrintSequence::ByLayer);
 
     custom_gcode_per_print_z = print.model().get_curr_plate_custom_gcodes();
+    std::vector<CustomGCode::Item> &gcodes = custom_gcode_per_print_z.gcodes;
+    gcodes = this->codes_on_layers(std::move(gcodes));
+    const auto in_layer = std::stable_partition(gcodes.begin(), gcodes.end(), [](const CustomGCode::Item &item) { return ! item.position; });
+    for (LayerTools &lt : m_layer_tools)
+        lt.in_layer_codes.clear();
+    for (auto it = in_layer; it != gcodes.end(); ++ it) {
+        LayerTools *lt = this->layer_of_code(*it);
+        if (lt == nullptr)
+            continue;
+        if (it->type == CustomGCode::ToolChange) {
+            // Only the changes that the layer was planned with.
+            const size_t change = 1 + std::count_if(lt->in_layer_codes.begin(), lt->in_layer_codes.end(),
+                [](const CustomGCode::Item &code) { return code.type == CustomGCode::ToolChange; });
+            if (change >= lt->in_layer_extruders.size() || lt->in_layer_extruders[change] != in_layer_extruder(*it, print.config()))
+                continue;
+        }
+        lt->in_layer_codes.emplace_back(std::move(*it));
+    }
+    gcodes.erase(in_layer, gcodes.end());
 	if (custom_gcode_per_print_z.gcodes.empty())
 		return;
 
@@ -3774,7 +3915,8 @@ float WipingExtrusions::mark_wiping_extrusions(const Print& print, unsigned int 
     const LayerTools& lt = *m_layer_tools;
     const float min_infill_volume = 0.f; // ignore infill with smaller volume than this
 
-    if (! this->something_overridable || volume_to_wipe <= 0. || print.config().filament_soluble.get_at(old_extruder) || print.config().filament_soluble.get_at(new_extruder))
+    // A layer that changes filament inside it prints in one pass, which has no overridden extrusions.
+    if (! this->something_overridable || ! lt.in_layer_extruders.empty() || volume_to_wipe <= 0. || print.config().filament_soluble.get_at(old_extruder) || print.config().filament_soluble.get_at(new_extruder))
         return std::max(0.f, volume_to_wipe); // Soluble filament cannot be wiped in a random infill, neither the filament after it
 
     // BBS
@@ -3916,10 +4058,10 @@ float WipingExtrusions::mark_wiping_extrusions(const Print& print, unsigned int 
 // them again and make sure we override it.
 void WipingExtrusions::ensure_perimeters_infills_order(const Print& print)
 {
-	if (! this->something_overridable)
+    const LayerTools& lt = *m_layer_tools;
+	if (! this->something_overridable || ! lt.in_layer_extruders.empty())
 		return;
 
-    const LayerTools& lt = *m_layer_tools;
     unsigned int first_nonsoluble_extruder = first_nonsoluble_extruder_on_layer(print.config());
     unsigned int last_nonsoluble_extruder = last_nonsoluble_extruder_on_layer(print.config());
 
