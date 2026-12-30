@@ -501,10 +501,13 @@ std::vector<int> filaments_of(const std::vector<FilamentChange> &changes)
 TEST_CASE("Print::validate warns that the prime tower does not flush where a toolhead prints several filaments", "[LaneFeeds]")
 {
     // The second filament prints on toolhead 1 beside filament 1, or on toolhead 2.
-    const auto [second_filament, warns] = GENERATE(table<int, bool>({ { 2, true }, { 3, false } }));
-    CAPTURE(second_filament);
+    // With "Purge in prime tower" on, the tower flushes the change on toolhead 1 and there is nothing to warn about.
+    const auto [second_filament, purge_in_tower, warns] =
+        GENERATE(table<int, const char *, bool>({ { 2, "0", true }, { 2, "1", false }, { 3, "0", false } }));
+    CAPTURE(second_filament, purge_in_tower);
     DynamicPrintConfig config = lane_printer_config(two_lanes_on_toolhead_1);
-    config.set_deserialize_strict({ { "enable_prime_tower", "1" }, { "wipe_tower_x", "20" }, { "wipe_tower_y", "20" } });
+    config.set_deserialize_strict({ { "enable_prime_tower", "1" }, { "wipe_tower_x", "20" }, { "wipe_tower_y", "20" },
+                                    { "purge_in_prime_tower", purge_in_tower } });
     Print print;
     Model model;
     init_boxes(print, model, config, { { 1, 4 }, { second_filament, 4 } });
