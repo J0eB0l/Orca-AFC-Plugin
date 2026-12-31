@@ -75,7 +75,8 @@ rewrites the file for what AFC does with it:
 
 Only Klipper files are changed. Apart from that rewrite, the agent adds
 moonraker-timelapse's frames to a file when the print dialog's Timelapse switch
-is on (add_timelapse_frames()), and on a printer with a filament switch the
+is on (add_timelapse_frames()), names the file's toolheads on its PRINT_START
+when its Resonance Check switch is on (set_resonance_check()), and on a printer with a filament switch the
 lines that put each lane behind it on the toolhead its filament was sliced for
 and move it where the file moves it (add_switch_lines()). Nothing here talks to
 the network or to OrcaSlicer, so all of it is unit-tested.
@@ -111,6 +112,8 @@ _START_LINE = re.compile(r"^[ \t]*(PRINT_START|START_PRINT)(?=[ \t;\r\n]|$)", re
 _START_LINES = re.compile(r"^[ \t]*(PRINT_START|START_PRINT)(?=[ \t;\r\n]|$)", re.I | re.M)
 _START_TOOL = re.compile(r"(?<=[ \t])(TOOL|INITIAL_TOOL)=(\d+)", re.I)
 _START_TEMP = re.compile(r"(?<=[ \t])T(\d+)_TEMP=", re.I)
+RESONANCE_CHECK = "RESONANCE_CHECK"
+_RESONANCE_PARAM = re.compile(r"[ \t]+RESONANCE_CHECK=[^ \t;\r\n]*", re.I)
 _PA_LINE = re.compile(r"^[ \t]*SET_PRESSURE_ADVANCE(?=[ \t;\r\n]|$)", re.I)
 _PA_VALUE = re.compile(r"(?<=[ \t])ADVANCE=[^ \t;\r\n]*", re.I)
 PA_NOTE = "; AFC spool flow K"
@@ -659,6 +662,24 @@ def add_timelapse_frames(text: str) -> str:
     if _TAKES_FRAMES.search(text):
         return text
     return _LAYER_CHANGE.sub(lambda m: TIMELAPSE_FRAME + m.group(1) + m.group(0), text)
+
+
+def set_resonance_check(text: str, toolheads) -> str:
+    """The file with RESONANCE_CHECK=<toolheads> on its PRINT_START line, e.g.
+    RESONANCE_CHECK=0,4, for the printer's PRINT_START to measure the
+    resonances of those toolheads before the print, or without the one an
+    earlier print left when there are none. A file with no PRINT_START comes
+    back as it was."""
+    start = _START_LINES.search(text)
+    if start is None:
+        return text
+    end = text.find("\n", start.end())
+    end = len(text) if end < 0 else end
+    params, sep, comment = text[start.end():end].partition(";")
+    params = _RESONANCE_PARAM.sub("", params)
+    if toolheads:
+        params = " %s=%s" % (RESONANCE_CHECK, ",".join(str(head) for head in sorted(toolheads))) + params
+    return text[:start.end()] + params + sep + comment + text[end:]
 
 
 def switch_outlets(snapshot: Snapshot, tool: int) -> dict:

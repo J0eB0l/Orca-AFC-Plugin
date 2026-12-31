@@ -229,6 +229,7 @@ class PrintParams:
         self.config_filename = self.ams_mapping = self.ams_mapping2 = self.dst_file = ""
         self.plate_index = 0
         self.task_bed_leveling = self.task_flow_cali = self.task_record_timelapse = False
+        self.task_vibration_cali = False
         for key, value in values.items():
             setattr(self, key, value)
 

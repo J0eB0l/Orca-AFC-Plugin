@@ -312,6 +312,21 @@ class RetractionTest(unittest.TestCase):
         self.assertEqual(g.transform(text, self.EVENS).text, text)
 
 
+class ResonanceCheckTest(unittest.TestCase):
+    def test_names_the_toolheads_on_the_start_line(self):
+        text = "G28\nPRINT_START TOOL=4 BED_TEMP=60 ; start\nT4\n"
+        self.assertEqual(g.set_resonance_check(text, {4, 0}),
+                         "G28\nPRINT_START RESONANCE_CHECK=0,4 TOOL=4 BED_TEMP=60 ; start\nT4\n")
+
+    def test_takes_the_place_of_an_earlier_prints(self):
+        text = "PRINT_START RESONANCE_CHECK=0,4 TOOL=4\r\nT4\r\n"
+        self.assertEqual(g.set_resonance_check(text, {2}), "PRINT_START RESONANCE_CHECK=2 TOOL=4\r\nT4\r\n")
+        self.assertEqual(g.set_resonance_check(text, ()), "PRINT_START TOOL=4\r\nT4\r\n")
+
+    def test_a_file_without_a_start_line_is_as_it_was(self):
+        self.assertEqual(g.set_resonance_check("G28\nT0\n", {0}), "G28\nT0\n")
+
+
 class TimelapseTest(unittest.TestCase):
     def test_a_frame_before_each_layer_change(self):
         text = "PRINT_START\n;LAYER_CHANGE\n;Z:0.2\nG1 X1\n;LAYER_CHANGE\n;Z:0.4\nG1 X2\n"

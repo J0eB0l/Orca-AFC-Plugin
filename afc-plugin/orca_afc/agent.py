@@ -53,6 +53,8 @@ LOST_AFTER = 3        # failed reads in a row before OrcaSlicer hears the printe
 WATCH_RETRY = 30.0    # seconds between tries of a watched printer that is off (Multi-device)
 JOB_RETRY = 30.0      # seconds before a print file's metadata is asked for again while Moonraker has none
 CAMERA_EVERY = 60.0   # seconds between reads of Moonraker's webcam list
+RESONANCE_MACRO = "gcode_macro PRINT_START"  # takes RESONANCE_CHECK= when it has this variable
+RESONANCE_VARIABLE = "resonance_check"
 TIMELAPSE_MACRO = "gcode_macro " + gcode.TIMELAPSE_FRAME  # moonraker-timelapse's macro in Klipper
 LOG_EVERY = 10.0     # seconds between reads of AFC.log for the Assistant page
 SHELF_EVERY = 60.0   # seconds between reads of Spoolman's filaments for their own presets
@@ -448,7 +450,7 @@ def push_status(objects: dict, snapshot, filament_ids: dict, extras=None, readin
                 nozzles=(), files_url: str = "", timelapse: bool = False, afc_log=None,
                 latest=None, wide: bool = False, toolheads: int = 1, probing: bool = False,
                 lane_times=None, prompt_json=None, fans=(), flow_calibration: bool = False,
-                bed_keepouts=None, shelf=None, device_rows=()) -> dict:
+                bed_keepouts=None, shelf=None, device_rows=(), resonance_check: bool = False) -> dict:
     """A push_status message from Klipper's objects (status_query()) and the
     AFC snapshot, None when AFC did not answer (OrcaSlicer keeps the trays it
     has). `extras`, `reading`, `by_unit` and `dry_filaments` go to the trays
@@ -468,8 +470,10 @@ def push_status(objects: dict, snapshot, filament_ids: dict, extras=None, readin
     `fans` the printer's fans (controls.find_fans()), for the fan popup, and
     `flow_calibration` whether AFC autocal can measure a lane's K here
     (FLOW_K_CALIBRATION), `bed_keepouts` AFC's spots on the bed
-    (keepouts.bed_keepouts()), None until read, and `device_rows` the
-    BridgeBox and BoxTurtle rows of the Update page (devices.rows())."""
+    (keepouts.bed_keepouts()), None until read, `device_rows` the
+    BridgeBox and BoxTurtle rows of the Update page (devices.rows()) and
+    `resonance_check` whether its PRINT_START measures resonances on request
+    (RESONANCE_VARIABLE)."""
     job = job or {}
     def obj(name):
         value = objects.get(name) if isinstance(objects, dict) else None
@@ -507,6 +511,8 @@ def push_status(objects: dict, snapshot, filament_ids: dict, extras=None, readin
         # The print dialog's switches: a U1 takes them all (its print_task_config), and
         # moonraker-timelapse takes Timelapse.
         "support_bed_leveling": 1 if u1 else 0, "support_flow_calibration": u1, "support_timelapse": u1 or timelapse,
+        # ... and the AFC build of OrcaSlicer adds Resonance Check for a PRINT_START that takes it.
+        "support_resonance_check": resonance_check,
         "nozzle_temp_range": [100, 370], "bed_temp_range": [0, 120],
         # The AFC build of OrcaSlicer shows the chamber's temperature on the Device tab.
         "support_chamber": bool(chamber),
@@ -712,6 +718,7 @@ class PrintJob:
     bed_level: bool = False
     flow_calibrate: bool = False
     time_lapse: bool = False
+    resonance_check: bool = False
     start: bool = True
     stored: str = ""  # a file already on the printer (start_sdcard_print), by its path in the gcodes root
     dev_id: str = ""  # the printer to print on, "" for the selected one
@@ -723,7 +730,8 @@ class PrintJob:
                    project=str(params.project_name or params.task_name or ""),
                    ams_mapping=str(params.ams_mapping or ""), ams_mapping2=str(params.ams_mapping2 or ""),
                    bed_level=bool(params.task_bed_leveling), flow_calibrate=bool(params.task_flow_cali),
-                   time_lapse=bool(params.task_record_timelapse), start=start,
+                   time_lapse=bool(params.task_record_timelapse),
+                   resonance_check=bool(getattr(params, "task_vibration_cali", False)), start=start,
                    dev_id=str(getattr(params, "dev_id", "") or ""),
                    auto_lanes=auto_lanes(str(getattr(params, "extra_options", "") or "")))
 
@@ -780,15 +788,17 @@ def is_pa_calibration(project: str) -> bool:
 
 
 def prepare(text: str, job: PrintJob, snapshot, by_unit: bool = False, timelapse: bool = False,
-            wide: bool = False) -> str:
+            wide: bool = False, resonance_check: bool = False) -> str:
     """The file as the printer gets it: the print dialog's trays for its
     filaments (laid out by AFC unit when `by_unit`; picked by the printer for a
     Multi-device send, trays.auto_mapping()), AFC's purges and spool
     flow K, on a U1 its print switches, with the Timelapse switch on and
-    moonraker-timelapse running (`timelapse`) the frames it takes, and for
-    each lane behind a filament switch the toolhead its filament was sliced
-    for. A printer without AFC gets the file as it was sliced, apart from
-    those switches."""
+    moonraker-timelapse running (`timelapse`) the frames it takes, on a
+    printer whose PRINT_START measures resonances (`resonance_check`) the
+    toolheads to measure with the Resonance Check switch on, and for each
+    lane behind a filament switch the toolhead its filament was sliced for. A
+    printer without AFC gets the file as it was sliced, apart from those
+    switches."""
     settings = gcode.FileSettings.from_config(gcode.read_config_block(text))
     afc = settings.klipper and snapshot is not None and snapshot.present
     if afc:
@@ -816,7 +826,25 @@ def prepare(text: str, job: PrintJob, snapshot, by_unit: bool = False, timelapse
     if afc and snapshot.switches:
         # A lane behind a filament switch goes to the toolhead its filament was sliced for.
         text = gcode.add_switch_lines(text, snapshot, settings)
+    if resonance_check:
+        heads = set(print_toolheads(text, snapshot).values()) if afc and job.resonance_check else ()
+        text = gcode.set_resonance_check(text, heads)
     return text
+
+
+def print_toolheads(text: str, snapshot) -> dict:
+    """T number -> the toolhead that starts printing it, for each T number the
+    file `text` prints. A lane behind a filament switch is where the file's
+    switch lines put it, not where it is now."""
+    toolheads = {}
+    for tool in gcode.tools_printed(text):
+        lane = snapshot.lane_for_tool(tool)
+        if lane is not None and lane.extruder_index >= 0:
+            toolheads[tool] = lane.extruder_index
+    settings = gcode.FileSettings.from_config(gcode.read_config_block(text))
+    for tool, extruder in gcode.switch_extruders(gcode.tool_filaments(text), snapshot, settings).items():
+        toolheads[tool] = protocol.extruder_index_from_name(extruder)
+    return toolheads
 
 
 def u1_start(name: str, text: str, job: PrintJob, snapshot) -> str:
@@ -825,16 +853,8 @@ def u1_start(name: str, text: str, job: PrintJob, snapshot) -> str:
     toolhead, as Snapmaker's own app starts it. Empty for a plain start."""
     if snapshot is None or not snapshot.present or not snapshot.u1_print.present:
         return ""
-    toolheads = {}
-    for tool in gcode.tools_printed(text):
-        lane = snapshot.lane_for_tool(tool)
-        if lane is not None and lane.extruder_index >= 0:
-            toolheads[tool] = lane.extruder_index
-    # A lane behind a filament switch starts where the file's switch lines put it, not where it is now:
     # AFC takes a toolhead in this table that differs from its own for a remap made on the printer.
-    settings = gcode.FileSettings.from_config(gcode.read_config_block(text))
-    for tool, extruder in gcode.switch_extruders(gcode.tool_filaments(text), snapshot, settings).items():
-        toolheads[tool] = protocol.extruder_index_from_name(extruder)
+    toolheads = print_toolheads(text, snapshot)
     options = protocol.U1PrintOptions(True, job.bed_level, job.flow_calibrate, job.time_lapse)
     return protocol.u1_start_print_gcode(name, options, toolheads, gcode.tool_usage(text))
 
@@ -901,6 +921,8 @@ class _Printer:
     bed_keepouts: str = None                          # keepouts.bed_keepouts(), read with them; None until read
     limits: dict = field(default_factory=dict)        # klipper_limits(), read with them
     timelapse: bool = False                           # moonraker-timelapse runs here (_timelapse())
+    resonance_check: bool = False                     # its PRINT_START takes RESONANCE_CHECK= (_resonance_check())
+    resonance_due: float = 0.0                        # when to look again
     timelapse_due: float = 0.0                        # when to look again
     afc_log: dict = None                              # afclog.view() of AFC.log
     log_entries: list = field(default_factory=list)   # afclog.merge() of its reads
@@ -1307,6 +1329,7 @@ else:
             job = self._job(printer, (status.get("print_stats") or {}).get("filename"))
             self._camera(printer)
             self._timelapse(printer)
+            self._resonance_check(printer)
             self._swap_times(printer)
             self._nozzles(printer)
             self._prompt(printer)
@@ -1324,7 +1347,7 @@ else:
                                   self._probing(printer, status), printer.swap.lanes, printer.prompt.json(),
                                   printer.fans, printer.flow_calibration, printer.bed_keepouts,
                                   printer.shelf if snapshot is not None and snapshot.spoolman else None,
-                                  printer.devices)
+                                  printer.devices, printer.resonance_check)
             release_tray(message["print"], printer, time.monotonic())
             printer.pages = {key: message["print"][key] for key in PAGE_FIELDS if key in message["print"]}
             self._send(printer, message)
@@ -1424,6 +1447,21 @@ else:
             except (KeyError, TypeError):  # Klipper has no such macro
                 macro = None
             printer.timelapse = isinstance(macro, dict) and macro.get("enable") is not None
+
+        def _resonance_check(self, printer: _Printer) -> None:
+            """Whether the printer's PRINT_START takes RESONANCE_CHECK=, read
+            every CAMERA_EVERY s; a failed read keeps the last."""
+            if time.monotonic() < printer.resonance_due:
+                return
+            printer.resonance_due = time.monotonic() + CAMERA_EVERY
+            try:
+                answer = printer.client.objects_query({RESONANCE_MACRO: [RESONANCE_VARIABLE]})
+                macro = answer["status"][RESONANCE_MACRO]
+            except MoonrakerError:
+                return
+            except (KeyError, TypeError):  # Klipper has no such macro
+                macro = None
+            printer.resonance_check = isinstance(macro, dict) and macro.get(RESONANCE_VARIABLE) is not None
 
         def _afc_log(self, printer: _Printer) -> None:
             """AFC.log for the Assistant page, read every LOG_EVERY s with its
@@ -2571,7 +2609,8 @@ else:
             if snapshot is not None:
                 self._kept_k(printer, snapshot)
             original = data.decode("utf-8", "surrogateescape")
-            text = prepare(original, job, snapshot, printer.by_unit, printer.timelapse, printer.wide)
+            text = prepare(original, job, snapshot, printer.by_unit, printer.timelapse, printer.wide,
+                           printer.resonance_check)
             name = job.stored or upload_name(job.project, job.plate)
             if canceled.is_set():
                 return ERR_CANCELED

@@ -372,7 +372,11 @@ Then:
   Moonraker component and its `TIMELAPSE_TAKE_FRAME` macro), the dialog's
   **Timelapse** switch turns moonraker-timelapse on or off for the print, and a
   file whose printer preset has no Time lapse G-code takes a frame before each
-  `;LAYER_CHANGE`. **Upload** leaves moonraker-timelapse as it is. In the AFC
+  `;LAYER_CHANGE`. **Upload** leaves moonraker-timelapse as it is.
+  In the AFC build, a printer whose `PRINT_START` macro has a `variable_resonance_check`
+  gets a **Resonance Check** switch too: with it on, the agent adds
+  `RESONANCE_CHECK=<toolheads>` (such as `RESONANCE_CHECK=0,4`, the toolheads the file
+  prints with) to the file's `PRINT_START`, which measures them. In the AFC
   build the dialog warns when a spool (with its runout lanes) has less filament left than the print uses, when the
   file prints with more toolheads than Klipper's config has, and when a
   toolhead's `nozzle_diameter` differs from the preset's; **Check spools before

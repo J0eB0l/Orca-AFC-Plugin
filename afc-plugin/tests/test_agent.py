@@ -2098,6 +2098,24 @@ class PrintTest(Case):
         self.connect()
         self.assertFalse(self.push()["support_timelapse"])
 
+    def test_the_resonance_switch_names_the_toolheads_on_print_start(self):
+        self.fake.objects["gcode_macro PRINT_START"] = {"resonance_check": False}
+        self.connect()
+        self.assertTrue(self.push()["support_resonance_check"])
+        self.assertEqual(self.start(self.print_params(task_vibration_cali=True))[0], 0)
+        # T4 prints on extruder1 and T0 on extruder.
+        self.assertIn("PRINT_START RESONANCE_CHECK=0,1 TOOL=4",
+                      self.fake.uploads["Cube_box_plate_1.gcode"].decode())
+        self.assertEqual(self.start(self.print_params(task_vibration_cali=False))[0], 0)
+        self.assertNotIn("RESONANCE_CHECK", self.fake.uploads["Cube_box_plate_1.gcode"].decode())
+
+    def test_no_resonance_switch_for_a_print_start_that_does_not_take_it(self):
+        self.fake.objects["gcode_macro PRINT_START"] = {"state": {}}
+        self.connect()
+        self.assertFalse(self.push()["support_resonance_check"])
+        self.assertEqual(self.start(self.print_params(task_vibration_cali=True))[0], 0)
+        self.assertNotIn("RESONANCE_CHECK", self.fake.uploads["Cube_box_plate_1.gcode"].decode())
+
     def test_a_stored_file_prints_on_the_dialogs_trays(self):
         self.connect()
         self.assertEqual(self.stored(), 0)
