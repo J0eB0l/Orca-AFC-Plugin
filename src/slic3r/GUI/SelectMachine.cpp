@@ -696,16 +696,24 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
         ops_no_auto, "pa_value"
     );
 
+    // Orca: for a printer agent whose printer measures its resonances before a print (support_resonance_check)
+    auto option_resonance_check = new PrintOption(
+        m_options_other, _L("Resonance Check"),
+        _L("Measures the resonances of each toolhead the print uses before it starts, and tunes vibration compensation to them. This takes a few minutes per toolhead."),
+        ops_no_auto, "resonance_check");
+
     m_sizer_options = new wxGridSizer(0, 1, FromDIP(5), FromDIP(10)); // ORCA use all options on single row to improve readability. prevents overflowing and supports longer translations
     m_sizer_options->Add(option_timelapse, 0, wxEXPAND);
     m_sizer_options->Add(option_auto_bed_level, 0, wxEXPAND);
     m_sizer_options->Add(option_flow_dynamics_cali, 0, wxEXPAND);
     m_sizer_options->Add(option_nozzle_offset_cali_cali, 0, wxEXPAND);
+    m_sizer_options->Add(option_resonance_check, 0, wxEXPAND);
 
     m_checkbox_list_order.push_back(option_timelapse);
     m_checkbox_list_order.push_back(option_auto_bed_level);
     m_checkbox_list_order.push_back(option_flow_dynamics_cali);
     m_checkbox_list_order.push_back(option_nozzle_offset_cali_cali);
+    m_checkbox_list_order.push_back(option_resonance_check);
     m_checkbox_list_order.push_back(option_pa_value);
 
     m_options_other->SetSizer(m_sizer_options);
@@ -716,6 +724,7 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     m_checkbox_list["bed_leveling"]  = option_auto_bed_level;
     m_checkbox_list["flow_cali"]     = option_flow_dynamics_cali;
     m_checkbox_list["nozzle_offset_cali"] = option_nozzle_offset_cali_cali;
+    m_checkbox_list["resonance_check"] = option_resonance_check;
     m_checkbox_list["pa_value"]      = option_pa_value;
     for (auto print_opt : m_checkbox_list_order) {
         print_opt->Bind(EVT_SWITCH_PRINT_OPTION, [this, print_opt](auto &e) {
@@ -729,6 +738,7 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     option_auto_bed_level->Hide();
     option_flow_dynamics_cali->Hide();
     option_nozzle_offset_cali_cali->Hide();
+    option_resonance_check->Hide();
     option_pa_value->Hide();
 
     m_simplebook   = new wxSimplebook(this, wxID_ANY, wxDefaultPosition, SELECT_MACHINE_DIALOG_SIMBOOK_SIZE2, 0);
@@ -3415,6 +3425,9 @@ void SelectMachineDialog::update_option_opts(MachineObject *obj)
     }
     m_checkbox_list["flow_cali"]->Show(obj->is_support_pa_calibration);
 
+    /*resonance_check*/
+    m_checkbox_list["resonance_check"]->Show(obj->is_support_resonance_check);
+
     update_options_layout();
 }
 
@@ -3494,6 +3507,8 @@ void SelectMachineDialog::load_option_vals(MachineObject *obj)
         const std::string &val = config->get(obj->printer_type, item.first);
         if (opt->contain_opt(val)) {
             opt->setValue(val);
+        } else if (item.first == "resonance_check") { // Orca: it adds minutes to a print, so off until switched on
+            opt->setValue("off");
         } else if (opt->contain_opt("auto")) {
             opt->setValue("auto");
         } else if (opt->contain_opt("on")) {
@@ -4107,7 +4122,7 @@ void SelectMachineDialog::on_send_print()
         MachineBedTypeString[0],
         (m_checkbox_list["bed_leveling"]->getValue() == "on"),
         (m_checkbox_list["flow_cali"]->getValue() == "on"),
-        false,
+        obj_->is_support_resonance_check && m_checkbox_list["resonance_check"]->getValue() == "on",
         timelapse_option,
         true,
         is_ext_change_assist(), // ORCA
